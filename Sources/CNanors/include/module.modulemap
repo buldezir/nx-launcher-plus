@@ -1,0 +1,5 @@
+module CNanors {
+    header "rs.h"
+    header "nanors_helpers.h"
+    export *
+}

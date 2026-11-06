@@ -1,0 +1,245 @@
+import AppKit
+import SwiftUI
+
+struct StreamToolbarButton: View {
+    @Environment(StreamServer.self) private var server
+    @State private var open = false
+
+    var body: some View {
+        Button { open.toggle() } label: {
+            Label("Streaming", systemImage: server.isStreaming ? "dot.radiowaves.left.and.right" : (server.enabled ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash"))
+                .foregroundStyle(server.isStreaming ? Color.green : (server.enabled ? Color.primary : Color.secondary))
+        }
+        .help("LAN streaming (Moonlight / Nightjar)")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            StreamPanel().environment(server).frame(width: 300).padding(14)
+        }
+    }
+}
+
+/// Status + quick controls, shared by the toolbar popover and the menu bar.
+struct StreamPanel: View {
+    @Environment(StreamServer.self) private var server
+
+    var body: some View {
+        @Bindable var server = server
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(isOn: Binding(get: { server.enabled }, set: { server.setEnabled($0) })) {
+                Text("LAN Streaming").font(.headline)
+            }
+            .toggleStyle(.switch)
+
+            if server.enabled {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(server.statusText, systemImage: server.isStreaming ? "play.circle.fill" : "checkmark.circle")
+                        .foregroundStyle(server.isStreaming ? .green : .secondary)
+                    if !server.addresses.isEmpty {
+                        Text("Add “\(server.hostName)” in Moonlight or Nightjar, or enter \(server.addresses.joined(separator: ", ")).")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let err = server.lastError {
+                    Label(err, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !server.permissionsMissing.isEmpty {
+                    ForEach(server.permissionsMissing, id: \.self) { p in
+                        Button { server.openPrivacySettings(p) } label: {
+                            Label("Allow \(p.title)", systemImage: "lock.shield").font(.caption)
+                        }
+                        .buttonStyle(.link)
+                    }
+                }
+                if server.isStreaming {
+                    if !server.controllers.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(server.controllers) { c in ControllerRow(info: c) }
+                        }
+                    }
+                    Button("End Stream", role: .destructive) { server.endSession() }
+                }
+            } else {
+                Text("Stream games to Moonlight or Nightjar on your network.").font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
+            SettingsLink { Text("Streaming Settings…") }.buttonStyle(.link)
+        }
+    }
+}
+
+struct ControllerRow: View {
+    let info: ControllerInfo
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).frame(width: 18).foregroundStyle(.secondary)
+            Text("Player \(info.index + 1)").font(.caption.weight(.semibold))
+            Text(info.kindName).font(.caption)
+            if !info.featureSummary.isEmpty {
+                Text("· \(info.featureSummary)").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1)
+    }
+
+    private var symbol: String {
+        switch info.kind {
+        case .xbox: return "xbox.logo"
+        case .playStation: return "playstation.logo"
+        default: return "gamecontroller"
+        }
+    }
+}
+
+struct StreamMenu: View {
+    @Environment(StreamServer.self) private var server
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(server.statusText)
+        ForEach(server.controllers) { c in Text("Player \(c.index + 1): \(c.kindName)") }
+        if server.isStreaming { Button("End Stream") { server.endSession() } }
+        Divider()
+        Button("Show Library") { NSApp.activate(); openWindow(id: "library") }
+        SettingsLink { Text("Settings…") }
+        Divider()
+        Button("Turn Streaming Off") { server.setEnabled(false) }
+        Button("Quit NX Launcher+") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+}
+
+struct PairingSheet: View {
+    let request: PairingRequest
+    @Environment(StreamServer.self) private var server
+    @State private var pin = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "lock.iphone").font(.system(size: 36)).foregroundStyle(.tint)
+            Text("Pair “\(request.clientName)”").font(.title3.weight(.semibold))
+            Text("Enter the PIN shown on the device (\(request.address)).")
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            TextField("PIN", text: $pin)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 28, weight: .semibold, design: .monospaced))
+                .multilineTextAlignment(.center)
+                .frame(width: 160)
+                .focused($focused)
+                .onSubmit(submit)
+                .onChange(of: pin) { _, v in pin = String(v.filter(\.isNumber).prefix(8)) }
+            HStack {
+                Button("Cancel", role: .cancel) { server.cancelPairing() }.keyboardShortcut(.cancelAction)
+                Button("Pair", action: submit).keyboardShortcut(.defaultAction).disabled(pin.count < 4)
+            }
+        }
+        .padding(24)
+        .frame(width: 340)
+        .onAppear { focused = true; NSApp.activate() }
+    }
+
+    private func submit() { if pin.count >= 4 { server.submitPIN(pin) } }
+}
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
+            StreamingSettings().tabItem { Label("Streaming", systemImage: "antenna.radiowaves.left.and.right") }
+        }
+        .frame(width: 520, height: 460)
+    }
+}
+
+private struct GeneralSettings: View {
+    @Environment(AppModel.self) private var model
+    @Environment(GameLibrary.self) private var library
+
+    var body: some View {
+        Form {
+            LabeledContent("Library folder") {
+                HStack {
+                    Text((library.folder.path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                    Button("Change…") { model.chooseLibraryFolder() }
+                }
+            }
+            LabeledContent("Games found", value: "\(library.games.count)")
+            Text("Each game's own launch options (Option-click in Finder) are the same ones the launcher's Settings sheet edits.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct StreamingSettings: View {
+    @Environment(StreamServer.self) private var server
+
+    var body: some View {
+        @Bindable var server = server
+        @Bindable var config = server.config
+        Form {
+            Section {
+                Toggle("Enable LAN streaming", isOn: Binding(get: { server.enabled }, set: { server.setEnabled($0) }))
+                TextField("Host name", text: $config.hostName)
+                LabeledContent("Status", value: server.statusText)
+            } footer: {
+                Text("Speaks the Moonlight (GameStream) protocol: works with Nightjar and vanilla Moonlight clients.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Video") {
+                Picker("Preferred codec", selection: $config.preferHEVC) {
+                    Text("HEVC when the client supports it").tag(true)
+                    Text("H.264 always").tag(false)
+                }
+                Picker("Bitrate cap", selection: $config.maxBitrateKbps) {
+                    ForEach([10_000, 20_000, 40_000, 60_000, 80_000, 150_000], id: \.self) { Text("\($0 / 1000) Mbps").tag($0) }
+                }
+                Toggle("Start streamed games in fullscreen", isOn: $config.fullscreenGames)
+            }
+            Section {
+                Picker("Xbox / PlayStation face buttons", selection: $config.faceButtons) {
+                    Text("By position (Switch layout)").tag(FaceButtonLayout.position)
+                    Text("By label (A is A)").tag(FaceButtonLayout.label)
+                }
+            } header: {
+                Text("Controllers")
+            } footer: {
+                Text("By position, the bottom button is Switch B and the right one Switch A, as on a Switch. Nintendo controllers always match their labels. Applies from the next stream.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Desktop") {
+                Toggle("Offer the whole desktop as an app", isOn: $config.offerDesktop)
+            }
+            Section("Paired devices") {
+                if server.pairedClients.isEmpty {
+                    Text("None yet. Add this Mac in Moonlight or Nightjar and enter the PIN it shows.").foregroundStyle(.secondary)
+                }
+                ForEach(server.pairedClients) { c in
+                    HStack {
+                        Image(systemName: "display")
+                        VStack(alignment: .leading) {
+                            Text(c.name)
+                            Text("Paired \(c.pairedAt.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Unpair", role: .destructive) { server.unpair(c) }
+                    }
+                }
+            }
+            Section("Permissions") {
+                ForEach(StreamPermission.allCases, id: \.self) { p in
+                    LabeledContent(p.title) {
+                        if server.permissionsMissing.contains(p) {
+                            Button("Open Settings") { server.openPrivacySettings(p) }
+                        } else {
+                            Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                        }
+                    }
+                    .help(p.why)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

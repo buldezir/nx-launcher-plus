@@ -1,0 +1,92 @@
+# NX Launcher+
+
+A small native macOS app (Apple silicon, macOS 26+) with two jobs:
+
+1. **Launcher** for games built with [NX2Apple](https://github.com/LNPANDY/NX2Apple) for “This Mac”: a compact grid of
+   every `<TitleID>.app` in your library folder (default `~/NX2Apple`). Double-click to play. **Settings…** edits the
+   game's own launch options from its `dm/launcher.json`, stored where `nxnative` reads them (`org.nxnative.<titleid>`
+   defaults). Other actions: open saves, open log, show in Finder, quit.
+2. **LAN streaming host** that speaks the Moonlight / GameStream protocol (as a Sunshine-class host), so
+   [Nightjar](https://github.com/RamazanKara/nightjar) and vanilla Moonlight clients can pair with the Mac, list the
+   games and stream them. A **Desktop** entry streams the whole screen.
+
+## Build and run
+
+```sh
+./scripts/build-app.sh          # release build → build/NX Launcher+.app
+open "build/NX Launcher+.app"
+```
+
+`CONFIG=debug ./scripts/build-app.sh` builds a debug bundle. Requires Xcode 27 / Swift 6.
+
+The first time streaming starts, macOS asks for:
+
+- **Screen & System Audio Recording**: needed to capture the game's picture and sound.
+- **Local Network**: needed so devices on your network can reach the host.
+- **Accessibility**: optional. It is only needed for keyboard and mouse input when you stream the Desktop.
+
+`build-app.sh` signs with a local self-signed identity that `scripts/setup-signing.sh` creates once. It lives in its
+own keychain, `~/Library/Keychains/nxlauncherplus-signing.keychain-db`, with a generated password. Because every build
+is signed by the same certificate, macOS keeps these permissions across rebuilds. `ADHOC=1 ./scripts/build-app.sh`
+signs ad-hoc instead; macOS then asks for the permissions again after every rebuild.
+
+## Streaming
+
+1. Turn on **LAN Streaming** with the antenna button in the toolbar or in Settings → Streaming. While it is on, the
+   app stays in the menu bar.
+2. In Moonlight or Nightjar, the Mac appears automatically (mDNS `_nvstream._tcp`). You can also add its IP address.
+3. Select it. The Mac shows a **Pair Device** panel; enter the PIN the client displays.
+4. Pick a game. The launcher starts it fullscreen (configurable) and streams that game's window and audio.
+   - Quitting the game from the client (`/cancel`) quits the game on the Mac.
+   - Disconnecting leaves the game running, so you can resume.
+
+**Video and audio**
+- Video: VideoToolbox HEVC (or H.264) in low-latency mode, with in-band parameter sets, IDR frames on request, and
+  Reed-Solomon FEC (20 %, up to 4 blocks per frame), paced at about 80 % of gigabit.
+- Audio: 48 kHz stereo Opus (AudioToolbox) at 5 or 10 ms, AES-128-CBC encrypted when the client asks for it, with
+  4+2 FEC.
+- Control: ENet with AES-GCM V2 envelopes (appversion `7.1.431.-1`).
+
+**Input into games.** macOS has no public virtual-gamepad API. The launcher therefore starts a streamed game with
+`libNXRemote.dylib` injected into its `dmhost` (`DYLD_INSERT_LIBRARIES`; the game builds are ad-hoc signed without
+hardened runtime). The library listens on a Unix socket (`/tmp/nxlauncher-<uid>-<TitleID>.sock`) and calls the host's
+own exported `dm_pad_set_player` / `dm_pad_players` / `dm_touch_set`.
+
+| Client input | What the game receives |
+|---|---|
+| Controllers | Real analog Switch pads, up to 8 players. Face buttons follow position, as nxnative maps physical pads. Triggers → ZL/ZR, Start/Back → +/−. |
+| Keyboard | Player 1 with nxnative's default key map: WASD left stick, arrows D-pad (Shift+arrows right stick), J K U I = A B X Y, Q/E = L/R, Z/C = ZL/ZR, Return/Tab = +/−. |
+| Mouse, touch, pen | The touchscreen. |
+
+`DM_FOCUS_KEEP=1` keeps the game reading input while another app is in front.
+
+## Layout
+
+```
+Sources/
+  NXLauncherPlus/
+    App/            SwiftUI app, menu bar extra, AppModel
+    Library/        Game model, launcher.json settings, library folder watcher, process runner
+    UI/             Library grid, per-game settings sheet, streaming panels, pairing prompt
+    Stream/
+      Crypto/       host RSA identity and cert (openssl), DER/PEM, AES-ECB/CBC/GCM
+      Net/          HTTP/1.1 + TLS server (Network.framework)
+      Protocol/     NvHTTP (serverinfo, pairing, applist, launch), RTSP, ENet control, UDP endpoints,
+                    video/audio packetizers
+      Media/        ScreenCaptureKit capture, VideoToolbox and Opus encoders
+      Input/        control-stream input parser, game sink (NXRemote), desktop sink (CGEvent)
+  NXRemote/         the dylib injected into dmhost
+  CEnet/            moonlight's ENet fork (MIT), vendored
+  CNanors/          nanors Reed-Solomon (MIT), vendored
+```
+
+Host identity, uniqueid and paired clients are stored in `~/Library/Application Support/NXLauncherPlus/`.
+
+## Not implemented yet
+
+- HDR, AV1 and surround sound. Clients get SDR HEVC/H.264 and stereo.
+- Rumble back to the client. nxnative exports no rumble hook.
+- Reference frame invalidation. Lost packets beyond FEC lead to an IDR request.
+- Controllers on the **Desktop** entry. That would need a virtual HID device, and the entitlement for it is not
+  available to ad-hoc apps. Keyboard and mouse work.
+- Encrypted RTSP and encrypted video. These are optional for clients; the host advertises plaintext.

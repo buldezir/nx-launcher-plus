@@ -1,0 +1,325 @@
+import AppKit
+import ApplicationServices
+import Foundation
+import Observation
+import SwiftUI
+
+/// Thread-safe copy of the stream settings for the engine's network threads.
+final class SharedStreamSettings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _hostName = "Mac", _hevc = true, _cap = 80_000, _fullscreen = true, _desktop = true
+    private var _faceButtons = FaceButtonLayout.position
+    var faceButtons: FaceButtonLayout { lock.withLock { _faceButtons } }
+    var hostName: String { lock.withLock { _hostName } }
+    var hevc: Bool { lock.withLock { _hevc } }
+    var bitrateCap: Int { lock.withLock { _cap } }
+    var fullscreen: Bool { lock.withLock { _fullscreen } }
+    var offerDesktop: Bool { lock.withLock { _desktop } }
+    func update(hostName: String, hevc: Bool, cap: Int, fullscreen: Bool, desktop: Bool, faceButtons: FaceButtonLayout) {
+        lock.withLock { _hostName = hostName; _hevc = hevc; _cap = cap; _fullscreen = fullscreen; _desktop = desktop; _faceButtons = faceButtons }
+    }
+}
+
+/// The LAN streaming host as the UI sees it.
+@Observable
+@MainActor
+final class StreamServer {
+    let config = StreamConfig()
+    private(set) var enabled: Bool
+    private(set) var statusText = "Off"
+    private(set) var isStreaming = false
+    private(set) var addresses: [String] = []
+    private(set) var pairedClients: [PairedClient] = []
+    private(set) var pairingRequest: PairingRequest?
+    private(set) var lastError: String?
+    private(set) var permissionsMissing: [StreamPermission] = []
+    private(set) var controllers: [ControllerInfo] = []
+    var hostName: String { config.hostName }
+
+    @ObservationIgnored let library: GameLibrary
+    @ObservationIgnored let runner: GameRunner
+    @ObservationIgnored private var core: StreamCore?
+    @ObservationIgnored private let shared = SharedStreamSettings()
+    @ObservationIgnored private var pinContinuation: CheckedContinuation<(pin: String, name: String)?, Never>?
+    @ObservationIgnored private var pairingPanel: NSPanel?
+    @ObservationIgnored private var permissionTimer: Timer?
+    @ObservationIgnored private var runningApp: String?
+
+    init(library: GameLibrary, runner: GameRunner) {
+        self.library = library
+        self.runner = runner
+        enabled = UserDefaults.standard.bool(forKey: "stream.enabled")
+        syncSettings()
+        observeConfig()
+        refreshPermissions()
+        runner.onExit = { [weak self] game in
+            guard let core = self?.core, case .game(let g)? = core.currentApp?.kind, g.id == game.id else { return }
+            core.appExited()
+        }
+    }
+
+    // MARK: lifecycle
+
+    func setEnabled(_ on: Bool) {
+        enabled = on
+        UserDefaults.standard.set(on, forKey: "stream.enabled")
+        if on { start() } else { stop() }
+    }
+
+    func start() {
+        guard core == nil else { return }
+        if !CGPreflightScreenCaptureAccess() { CGRequestScreenCaptureAccess() }
+        do {
+            let identity = try ServerIdentity.loadOrCreate()
+            let c = StreamCore(identity: identity, hooks: makeHooks())
+            try c.start()
+            core = c
+            pairedClients = c.paired.all
+            addresses = NetInfo.ipv4Addresses()
+            lastError = nil
+            statusText = "Ready"
+        } catch {
+            lastError = error.localizedDescription
+            statusText = "Not running"
+            core?.stop(); core = nil
+        }
+        refreshPermissions()
+        permissionTimer?.invalidate()
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshPermissions(); self?.addresses = NetInfo.ipv4Addresses() }
+        }
+    }
+
+    func stop() {
+        cancelPairing()
+        let c = core
+        core = nil
+        c?.stop()
+        permissionTimer?.invalidate(); permissionTimer = nil
+        isStreaming = false
+        statusText = "Off"
+    }
+
+    func endSession() { core?.endStreamFromHost() }
+
+    // MARK: pairing
+
+    func submitPIN(_ pin: String) {
+        let name = pairingRequest?.clientName ?? "Moonlight"
+        pinContinuation?.resume(returning: (pin, name))
+        pinContinuation = nil
+        closePairingPanel()
+    }
+
+    func cancelPairing() {
+        pinContinuation?.resume(returning: nil)
+        pinContinuation = nil
+        closePairingPanel()
+    }
+
+    func unpair(_ c: PairedClient) {
+        core?.unpair(fingerprint: c.fingerprint)
+        pairedClients.removeAll { $0.id == c.id }
+    }
+
+    private func askPIN(device: String, address: String) async -> (pin: String, name: String)? {
+        // automated tests only: answer the PIN prompt from the environment
+        if let pin = ProcessInfo.processInfo.environment["NXL_TEST_PIN"] { return (pin, device) }
+        pinContinuation?.resume(returning: nil)   // one prompt at a time; a newer request replaces an older one
+        let result = await withCheckedContinuation { (cont: CheckedContinuation<(pin: String, name: String)?, Never>) in
+            pinContinuation = cont
+            pairingRequest = PairingRequest(clientName: device, address: address)
+            showPairingPanel()
+            let req = pairingRequest?.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + 300) { [weak self] in
+                if self?.pairingRequest?.id == req { self?.cancelPairing() }
+            }
+        }
+        return result
+    }
+
+    private func showPairingPanel() {
+        guard let req = pairingRequest else { return }
+        let panel = pairingPanel ?? NSPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 280),
+                                            styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        panel.title = "Pair Device"
+        panel.titlebarAppearsTransparent = true
+        panel.isReleasedWhenClosed = false
+        panel.level = .floating
+        panel.contentViewController = NSHostingController(rootView: PairingSheet(request: req).environment(self))
+        panel.center()
+        NSApp.activate()
+        panel.makeKeyAndOrderFront(nil)
+        pairingPanel = panel
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if self?.pinContinuation != nil { self?.cancelPairing() } }
+        }
+    }
+
+    private func closePairingPanel() {
+        pairingRequest = nil
+        if let p = pairingPanel { NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: p); p.orderOut(nil) }
+    }
+
+    // MARK: permissions
+
+    func openPrivacySettings(_ p: StreamPermission) {
+        switch p {
+        case .screenRecording:
+            CGRequestScreenCaptureAccess()
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+        case .accessibility:
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+        }
+    }
+
+    private func refreshPermissions() {
+        let missing = StreamPermission.allCases.filter { !$0.isGranted }
+        if missing != permissionsMissing { permissionsMissing = missing }
+    }
+
+    // MARK: engine hooks
+
+    private func observeConfig() {
+        withObservationTracking {
+            _ = (config.hostName, config.preferHEVC, config.maxBitrateKbps, config.fullscreenGames, config.offerDesktop, config.faceButtons)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                let renamed = self.shared.hostName != self.config.hostName
+                self.syncSettings()
+                self.observeConfig()
+                if renamed, self.core != nil, !self.isStreaming { self.stop(); self.start() }   // re-advertise under the new name
+            }
+        }
+    }
+
+    private func syncSettings() {
+        shared.update(hostName: config.hostName, hevc: config.preferHEVC, cap: config.maxBitrateKbps,
+                      fullscreen: config.fullscreenGames, desktop: config.offerDesktop, faceButtons: config.faceButtons)
+    }
+
+    private func makeHooks() -> StreamHooks {
+        let shared = self.shared
+        return StreamHooks(
+            hostName: { shared.hostName },
+            hevcAllowed: { shared.hevc },
+            bitrateCap: { shared.bitrateCap },
+            apps: { [weak self] in
+                await MainActor.run {
+                    var apps = (self?.library.games ?? []).map(StreamApp.game)
+                    if shared.offerDesktop { apps.append(.desktop()) }
+                    return apps
+                }
+            },
+            boxArt: { app in await MainActor.run { BoxArt.png(for: app) } },
+            requestPIN: { [weak self] device, address, _ in
+                guard let self else { return nil }
+                return await self.askPIN(device: device, address: address)
+            },
+            startApp: { [weak self] app in
+                guard let self else { throw StreamError("shutting down") }
+                return try await self.startApp(app, fullscreen: shared.fullscreen, faceButtons: shared.faceButtons)
+            },
+            quitApp: { [weak self] app in
+                await MainActor.run {
+                    if case .game(let g) = app.kind { self?.runner.stop(g) }
+                }
+            },
+            changed: { [weak self] event in
+                Task { @MainActor in self?.handle(event) }
+            }
+        )
+    }
+
+    private func startApp(_ app: StreamApp, fullscreen: Bool, faceButtons: FaceButtonLayout) async throws -> (CaptureTarget, InputSink) {
+        switch app.kind {
+        case .desktop:
+            if !AXIsProcessTrusted() { lastError = "Allow Accessibility for keyboard and mouse on the desktop." }
+            let display = CGMainDisplayID()
+            return (.display(display), DesktopInputSink(display: display))
+        case .game(let game):
+            var session = runner.sessions[game.id]
+            if session == nil && runner.hostApp(for: game) == nil {
+                session = try runner.launch(game, stream: .init(fullscreen: fullscreen))
+            }
+            // the game host (dmhost) is started by nxnative a moment later
+            var host = runner.hostApp(for: game)
+            let deadline = Date().addingTimeInterval(30)
+            while host == nil && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                host = runner.hostApp(for: game)
+                if runner.sessions[game.id] == nil && host == nil { throw StreamError("\(game.name) quit while starting") }
+            }
+            guard let host else { throw StreamError("\(game.name) did not start") }
+            host.activate()
+            let bridge = GameRunner.remoteSocketPath(for: game)
+            if let sock = session?.remoteSocket ?? runner.sessions[game.id]?.remoteSocket ?? (GameInputSink.isAlive(bridge) ? bridge : nil) {
+                return (.window(pid: host.processIdentifier), GameInputSink(socketPath: sock, faceButtons: faceButtons))
+            }
+            // started outside the launcher: no injected input bridge; drive it like a desktop app
+            lastError = "\(game.name) was started outside NX Launcher+: controllers need it started from the stream."
+            return (.window(pid: host.processIdentifier), DesktopInputSink(display: CGMainDisplayID()))
+        }
+    }
+
+    private func handle(_ e: StreamEvent) {
+        switch e {
+        case .paired(let c):
+            pairedClients = core?.paired.all ?? pairedClients
+            lastError = nil
+            statusText = "Paired \(c.name)"
+        case .pairingFailed(let name):
+            lastError = "Pairing with \(name) failed: wrong PIN?"
+        case .unpaired:
+            pairedClients = core?.paired.all ?? []
+        case .appStarted(let title):
+            runningApp = title
+            if !isStreaming { statusText = "\(title) ready to stream" }
+        case .appEnded:
+            runningApp = nil
+            isStreaming = false
+            statusText = "Ready"
+        case .streaming(let app, let client, let p):
+            isStreaming = true
+            lastError = nil
+            statusText = "Streaming \(app) to \(client) · \(p.width)×\(p.height)@\(p.fps) \(p.codec == .hevc ? "HEVC" : "H.264")"
+        case .streamEnded:
+            isStreaming = false
+            statusText = runningApp.map { "\($0) running · stream paused" } ?? "Ready"
+        case .controllers(let list):
+            controllers = list
+        case .error(let msg):
+            lastError = msg
+        }
+    }
+}
+
+/// 600×800 box art for Moonlight's app grid.
+@MainActor
+enum BoxArt {
+    static func png(for app: StreamApp) -> Data? {
+        let size = NSSize(width: 600, height: 800)
+        let icon: NSImage
+        switch app.kind {
+        case .game(let g): icon = GameIcons.icon(for: g)
+        case .desktop: icon = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 300, weight: .regular).applying(.init(paletteColors: [.white]))) ?? NSImage()
+        }
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGradient(starting: NSColor(white: 0.16, alpha: 1), ending: NSColor(white: 0.05, alpha: 1))?.draw(in: NSRect(origin: .zero, size: size), angle: -90)
+        let side: CGFloat = 480
+        icon.draw(in: NSRect(x: (size.width - side) / 2, y: 230, width: side, height: side))
+        let para = NSMutableParagraphStyle(); para.alignment = .center; para.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 44, weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: para]
+        (app.title as NSString).draw(with: NSRect(x: 30, y: 70, width: size.width - 60, height: 130), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
+    }
+}
