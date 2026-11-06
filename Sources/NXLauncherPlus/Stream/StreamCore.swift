@@ -11,8 +11,10 @@ struct StreamHooks: Sendable {
     /// Shows the PIN prompt; nil when the operator cancels.
     var requestPIN: @Sendable (_ device: String, _ address: String, _ session: PairingSession) async -> (pin: String, name: String)?
     /// Starts (or reuses) the app and returns what to capture and where input goes.
-    var startApp: @Sendable (StreamApp) async throws -> (CaptureTarget, InputSink)
+    var startApp: @Sendable (StreamApp, LaunchParams) async throws -> (CaptureTarget, InputSink)
     var quitApp: @Sendable (StreamApp) async -> Void
+    /// Capture lost its window (a game started from the streamed launcher quit): where to go instead, or nil to end.
+    var captureLost: @Sendable () async -> (CaptureTarget, InputSink)?
     var changed: @Sendable (StreamEvent) -> Void
 }
 
@@ -110,7 +112,7 @@ final class StreamCore: @unchecked Sendable {
 
     func launch(app: StreamApp, params: LaunchParams, client: PairedClient) async throws {
         if currentApp?.id != app.id {
-            let (t, s) = try await hooks.startApp(app)
+            let (t, s) = try await hooks.startApp(app, params)
             lock.withLock { _currentApp = app; target = t; sink = s }
             hooks.changed(.appStarted(app.title))
         }
@@ -120,9 +122,25 @@ final class StreamCore: @unchecked Sendable {
     func resume(params: LaunchParams, client: PairedClient) async throws {
         guard let app = currentApp else { throw StreamError("No running app to resume") }
         // a game may have been restarted meanwhile: refresh where to capture
-        let (t, s) = try await hooks.startApp(app)
+        let (t, s) = try await hooks.startApp(app, params)
         lock.withLock { target = t; sink = s }
         prepare(params, client: client)
+    }
+
+    /// Within the running app's session, show another target and send input elsewhere (the launcher starting a game,
+    /// or returning to the launcher). A stream in progress switches its picture in place.
+    func switchTarget(_ t: CaptureTarget, sink s: InputSink) async {
+        let (old, m) = lock.withLock { () -> (InputSink?, MediaSession?) in
+            let old = sink
+            target = t; sink = s
+            return (old, media)
+        }
+        old?.reset()
+        guard let m else { return }
+        do { try await m.retarget(t) } catch {
+            log.error("switching the stream failed: \(error.localizedDescription, privacy: .public)")
+            hooks.changed(.error("Switching the stream failed: \(error.localizedDescription)"))
+        }
     }
 
     /// /cancel: end the stream and quit the app.
@@ -242,9 +260,19 @@ final class StreamCore: @unchecked Sendable {
         do {
             let m = try MediaSession(params: p, launch: launch, target: target, videoEndpoint: v, audioEndpoint: a, bitrateCapKbps: hooks.bitrateCap())
             m.onFailure = { [weak self] e in
+                guard let self else { return }
                 log.error("capture stopped: \(e.localizedDescription, privacy: .public)")
-                self?.hooks.changed(.error("Capture stopped: \(e.localizedDescription)"))
-                self?.endStream(terminate: true)
+                Task {
+                    if let (t, sink) = await self.hooks.captureLost(), self.lock.withLock({ self.media === m }) {
+                        let old = self.lock.withLock { () -> InputSink? in let o = self.sink; self.target = t; self.sink = sink; return o }
+                        old?.reset()
+                        do { try await m.restartCapture(t); log.info("capture moved after its window went away"); return } catch {
+                            log.error("capture restart failed: \(error.localizedDescription, privacy: .public)")
+                        }
+                    }
+                    self.hooks.changed(.error("Capture stopped: \(e.localizedDescription)"))
+                    self.endStream(terminate: true)
+                }
             }
             lock.withLock { media = m }
             let app = currentApp?.title ?? "", client = lock.withLock { clientName }

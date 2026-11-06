@@ -12,7 +12,7 @@ final class MediaSession: @unchecked Sendable {
     private var audio: AudioEncoder?
     private let videoOut: VideoPacketizer
     private let audioOut: AudioPacketizer
-    private let target: CaptureTarget
+    private var target: CaptureTarget
     private let sendQueue = DispatchQueue(label: "video.send", qos: .userInteractive)
     private let lock = NSLock()
     private var pendingFrames = 0
@@ -70,6 +70,21 @@ final class MediaSession: @unchecked Sendable {
     }
 
     func requestKeyframe() { video?.requestKeyframe() }
+
+    /// Capture stopped (its window went away): capture `new` instead, keeping the encoder and the client.
+    func restartCapture(_ new: CaptureTarget) async throws {
+        try await capture.start(target: new, width: params.width, height: params.height, fps: params.fps)
+        lock.withLock { target = new }
+        video?.requestKeyframe()
+    }
+
+    /// Switches the picture (and app audio) to another target without restarting the stream.
+    func retarget(_ new: CaptureTarget) async throws {
+        guard lock.withLock({ target != new }) else { return }
+        try await capture.retarget(new)
+        lock.withLock { target = new }
+        video?.requestKeyframe()
+    }
 
     func clientReady() {
         lock.withLock { waitingForKeyframe = true }

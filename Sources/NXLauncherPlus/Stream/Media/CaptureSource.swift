@@ -3,9 +3,10 @@ import CoreVideo
 import Foundation
 import ScreenCaptureKit
 
-/// What a stream shows: one game's window (by the host process), or a whole display.
+/// What a stream shows: one game's window (by the host process), one specific window, or a whole display.
 enum CaptureTarget: Sendable, Equatable {
     case window(pid: pid_t)
+    case windowID(CGWindowID)
     case display(CGDirectDisplayID)
 }
 
@@ -28,30 +29,7 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
 
     /// Waits up to `timeout` for the target (a game window appears a moment after its process starts).
     func start(target: CaptureTarget, width: Int, height: Int, fps: Int, timeout: TimeInterval = 20) async throws {
-        let deadline = Date().addingTimeInterval(timeout)
-        var filter: SCContentFilter?
-        while filter == nil {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            switch target {
-            case .window(let pid):
-                let windows = content.windows.filter {
-                    $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width > 200 && $0.frame.height > 150
-                }
-                if let w = windows.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
-                    filter = SCContentFilter(desktopIndependentWindow: w)
-                }
-            case .display(let id):
-                if let d = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first {
-                    let me = content.applications.filter { $0.processID == getpid() }
-                    filter = SCContentFilter(display: d, excludingApplications: me, exceptingWindows: [])
-                }
-            }
-            if filter == nil {
-                if Date() > deadline { throw StreamError("nothing to capture: the game window did not appear") }
-                try await Task.sleep(for: .milliseconds(250))
-            }
-        }
-
+        let filter = try await Self.filter(for: target, timeout: timeout)
         let cfg = SCStreamConfiguration()
         cfg.width = width
         cfg.height = height
@@ -70,11 +48,45 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         cfg.excludesCurrentProcessAudio = true
         cfg.captureResolution = .best
 
-        let s = SCStream(filter: filter!, configuration: cfg, delegate: self)
+        let s = SCStream(filter: filter, configuration: cfg, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
         try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         try await s.startCapture()
         stream = s
+    }
+
+    /// Shows another window or display in the running stream (same size, encoder and client).
+    func retarget(_ target: CaptureTarget, timeout: TimeInterval = 20) async throws {
+        let filter = try await Self.filter(for: target, timeout: timeout)
+        try await stream?.updateContentFilter(filter)
+    }
+
+    private static func filter(for target: CaptureTarget, timeout: TimeInterval) async throws -> SCContentFilter {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            // a specific window may sit on another Space (the launcher in full screen): look beyond the visible ones
+            var onScreenOnly = true
+            if case .windowID = target { onScreenOnly = false }
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: onScreenOnly)
+            switch target {
+            case .window(let pid):
+                let windows = content.windows.filter {
+                    $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width > 200 && $0.frame.height > 150
+                }
+                if let w = windows.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
+                    return SCContentFilter(desktopIndependentWindow: w)
+                }
+            case .windowID(let id):
+                if let w = content.windows.first(where: { $0.windowID == id }) { return SCContentFilter(desktopIndependentWindow: w) }
+            case .display(let id):
+                if let d = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first {
+                    let me = content.applications.filter { $0.processID == getpid() }
+                    return SCContentFilter(display: d, excludingApplications: me, exceptingWindows: [])
+                }
+            }
+            if Date() > deadline { throw StreamError("nothing to capture: the window did not appear") }
+            try await Task.sleep(for: .milliseconds(250))
+        }
     }
 
     func stop() async {

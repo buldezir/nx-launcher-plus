@@ -195,8 +195,14 @@ private struct StreamingSettings: View {
                 Text("By position, the bottom button is Switch B and the right one Switch A, as on a Switch. Nintendo controllers always match their labels. Applies from the next stream.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Desktop") {
+            Section {
+                Toggle("Offer the launcher as an app", isOn: $config.offerLauncher)
                 Toggle("Offer the whole desktop as an app", isOn: $config.offerDesktop)
+            } header: {
+                Text("Apps")
+            } footer: {
+                Text("“NX Launcher+” streams the big-screen library: pick a game with the controller and the stream switches to it. Press Home/Guide (or Back+Start) in a game to return to the library.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Paired devices") {
                 if server.pairedClients.isEmpty {

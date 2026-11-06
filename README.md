@@ -8,8 +8,10 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
    recently played first. Use it from the couch with a controller: D-pad or stick to move, A to play, X for settings,
    Y to quit a running game, ↑ to the action buttons, B to go back, LB/RB to page, Menu for full screen. With a keyboard:
    arrows, Return, Esc, ⌘I settings, ⌘⌫ quit game, or type a letter to jump. Hints at the bottom show the connected
-   controller's buttons. Settings → General can open it in full screen. **Settings…** edits the game's own launch
-   options from its `dm/launcher.json`, stored where `nxnative` reads them (`org.nxnative.<titleid>` defaults).
+   controller's buttons. Settings → General can open it in full screen. **Settings** (X) opens the game's own launch
+   options from its `dm/launcher.json` as a full-screen list made for a controller: ↑↓ pick, ←→ change, A cycles,
+   Y returns a setting to the default, B closes. They are stored where `nxnative` reads them (`org.nxnative.<titleid>`
+   defaults).
    Right-click a tile for more: open saves, open log, show in Finder.
    - **Settings → Defaults** sets launch options for every game (e.g. Fullscreen, MetalFX, language). A game's own
      choice wins: in its Settings sheet a game-specific value is marked ⟲ (click to go back to the default). Shared
@@ -53,7 +55,11 @@ signs ad-hoc instead; macOS then asks for the permissions again after every rebu
    app stays in the menu bar.
 2. In Moonlight or Nightjar, the Mac appears automatically (mDNS `_nvstream._tcp`). You can also add its IP address.
 3. Select it. The Mac shows a **Pair Device** panel; enter the PIN the client displays.
-4. Pick a game. The launcher starts it fullscreen (configurable) and streams that game's window and audio.
+4. Pick **NX Launcher+** to get the big-screen library on the client and drive it with the client's controller (or
+   arrows/Return/Esc): starting a game switches the same stream to the game, without reconnecting. Press Home/Guide,
+   or Back+Start together, to return to the library while the game keeps running; when the game quits, the stream
+   returns to the library by itself. Quitting the NX Launcher+ app from the client leaves a running game running.
+5. Or pick a game directly. The launcher starts it fullscreen (configurable) and streams that game's window and audio.
    - Quitting the game from the client (`/cancel`) quits the game on the Mac.
    - Disconnecting leaves the game running, so you can resume.
 

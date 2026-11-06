@@ -7,7 +7,7 @@ import SwiftUI
 /// Thread-safe copy of the stream settings for the engine's network threads.
 final class SharedStreamSettings: @unchecked Sendable {
     private let lock = NSLock()
-    private var _hostName = "Mac", _hevc = true, _cap = 80_000, _fullscreen = true, _desktop = true
+    private var _hostName = "Mac", _hevc = true, _cap = 80_000, _fullscreen = true, _desktop = true, _launcher = true
     private var _faceButtons = FaceButtonLayout.position
     var faceButtons: FaceButtonLayout { lock.withLock { _faceButtons } }
     var hostName: String { lock.withLock { _hostName } }
@@ -15,8 +15,12 @@ final class SharedStreamSettings: @unchecked Sendable {
     var bitrateCap: Int { lock.withLock { _cap } }
     var fullscreen: Bool { lock.withLock { _fullscreen } }
     var offerDesktop: Bool { lock.withLock { _desktop } }
-    func update(hostName: String, hevc: Bool, cap: Int, fullscreen: Bool, desktop: Bool, faceButtons: FaceButtonLayout) {
-        lock.withLock { _hostName = hostName; _hevc = hevc; _cap = cap; _fullscreen = fullscreen; _desktop = desktop; _faceButtons = faceButtons }
+    var offerLauncher: Bool { lock.withLock { _launcher } }
+    func update(hostName: String, hevc: Bool, cap: Int, fullscreen: Bool, desktop: Bool, launcher: Bool, faceButtons: FaceButtonLayout) {
+        lock.withLock {
+            _hostName = hostName; _hevc = hevc; _cap = cap; _fullscreen = fullscreen; _desktop = desktop; _launcher = launcher
+            _faceButtons = faceButtons
+        }
     }
 }
 
@@ -34,7 +38,18 @@ final class StreamServer {
     private(set) var lastError: String?
     private(set) var permissionsMissing: [StreamPermission] = []
     private(set) var controllers: [ControllerInfo] = []
+    /// The client streams the launcher app ("NX Launcher+"): games started in it switch the stream to themselves.
+    private(set) var launcherActive = false
+    /// The game the streamed launcher started, and whether the stream shows it (else the launcher).
+    private(set) var launcherGame: Game?
+    private(set) var launcherInGame = false
+    var launcherStreaming: Bool { launcherActive && isStreaming }
     var hostName: String { config.hostName }
+
+    /// Set by the app: the big-screen view's input, and a way to open the library window when it was closed.
+    @ObservationIgnored var navigator: GamepadNavigator?
+    @ObservationIgnored var openLibrary: (() -> Void)?
+    @ObservationIgnored private var savedLibraryFrame: NSRect?
 
     @ObservationIgnored let library: GameLibrary
     @ObservationIgnored let runner: GameRunner
@@ -53,7 +68,13 @@ final class StreamServer {
         observeConfig()
         refreshPermissions()
         runner.onExit = { [weak self] game in
-            guard let core = self?.core, case .game(let g)? = core.currentApp?.kind, g.id == game.id else { return }
+            guard let self else { return }
+            if self.launcherActive, self.launcherGame?.id == game.id {
+                self.launcherGame = nil
+                if self.launcherInGame { self.returnToLauncher() }
+                return
+            }
+            guard let core = self.core, case .game(let g)? = core.currentApp?.kind, g.id == game.id else { return }
             core.appExited()
         }
     }
@@ -184,7 +205,8 @@ final class StreamServer {
 
     private func observeConfig() {
         withObservationTracking {
-            _ = (config.hostName, config.preferHEVC, config.maxBitrateKbps, config.fullscreenGames, config.offerDesktop, config.faceButtons)
+            _ = (config.hostName, config.preferHEVC, config.maxBitrateKbps, config.fullscreenGames, config.offerDesktop,
+                 config.offerLauncher, config.faceButtons)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -198,7 +220,8 @@ final class StreamServer {
 
     private func syncSettings() {
         shared.update(hostName: config.hostName, hevc: config.preferHEVC, cap: config.maxBitrateKbps,
-                      fullscreen: config.fullscreenGames, desktop: config.offerDesktop, faceButtons: config.faceButtons)
+                      fullscreen: config.fullscreenGames, desktop: config.offerDesktop, launcher: config.offerLauncher,
+                      faceButtons: config.faceButtons)
     }
 
     private func makeHooks() -> StreamHooks {
@@ -209,7 +232,8 @@ final class StreamServer {
             bitrateCap: { shared.bitrateCap },
             apps: { [weak self] in
                 await MainActor.run {
-                    var apps = (self?.library.games ?? []).map(StreamApp.game)
+                    var apps = shared.offerLauncher ? [StreamApp.launcher()] : []
+                    apps += (self?.library.games ?? []).map(StreamApp.game)
                     if shared.offerDesktop { apps.append(.desktop()) }
                     return apps
                 }
@@ -219,14 +243,21 @@ final class StreamServer {
                 guard let self else { return nil }
                 return await self.askPIN(device: device, address: address)
             },
-            startApp: { [weak self] app in
+            startApp: { [weak self] app, params in
                 guard let self else { throw StreamError("shutting down") }
-                return try await self.startApp(app, fullscreen: shared.fullscreen, faceButtons: shared.faceButtons)
+                return try await self.startApp(app, params: params, fullscreen: shared.fullscreen, faceButtons: shared.faceButtons)
             },
             quitApp: { [weak self] app in
                 await MainActor.run {
-                    if case .game(let g) = app.kind { self?.runner.stop(g) }
+                    switch app.kind {
+                    case .game(let g): self?.runner.stop(g)
+                    case .launcher: self?.endLauncherSession()   // a game started from it keeps running
+                    case .desktop: break
+                    }
                 }
+            },
+            captureLost: { [weak self] in
+                await MainActor.run { self?.launcherFallback() }
             },
             changed: { [weak self] event in
                 Task { @MainActor in self?.handle(event) }
@@ -234,35 +265,137 @@ final class StreamServer {
         )
     }
 
-    private func startApp(_ app: StreamApp, fullscreen: Bool, faceButtons: FaceButtonLayout) async throws -> (CaptureTarget, InputSink) {
+    private func startApp(_ app: StreamApp, params: LaunchParams, fullscreen: Bool, faceButtons: FaceButtonLayout) async throws -> (CaptureTarget, InputSink) {
         switch app.kind {
         case .desktop:
             if !AXIsProcessTrusted() { lastError = "Allow Accessibility for keyboard and mouse on the desktop." }
             let display = CGMainDisplayID()
             return (.display(display), DesktopInputSink(display: display))
+        case .launcher:
+            launcherActive = true
+            let window = try await showLauncherWindow(aspect: Double(params.width) / Double(max(params.height, 1)))
+            // resuming while a game started from the launcher runs: back into that game
+            if launcherInGame, let game = launcherGame, runner.isRunning(game) {
+                let (t, s) = try await startGame(game, fullscreen: fullscreen, faceButtons: faceButtons)
+                return (t, homeSink(s))
+            }
+            launcherInGame = false
+            return (.windowID(window), launcherSink())
         case .game(let game):
-            var session = runner.sessions[game.id]
-            if session == nil && runner.hostApp(for: game) == nil {
-                session = try runner.launch(game, stream: .init(fullscreen: fullscreen))
-            }
-            // the game host (dmhost) is started by nxnative a moment later
-            var host = runner.hostApp(for: game)
-            let deadline = Date().addingTimeInterval(30)
-            while host == nil && Date() < deadline {
-                try await Task.sleep(for: .milliseconds(200))
-                host = runner.hostApp(for: game)
-                if runner.sessions[game.id] == nil && host == nil { throw StreamError("\(game.name) quit while starting") }
-            }
-            guard let host else { throw StreamError("\(game.name) did not start") }
-            host.activate()
-            let bridge = GameRunner.remoteSocketPath(for: game)
-            if let sock = session?.remoteSocket ?? runner.sessions[game.id]?.remoteSocket ?? (GameInputSink.isAlive(bridge) ? bridge : nil) {
-                return (.window(pid: host.processIdentifier), GameInputSink(socketPath: sock, faceButtons: faceButtons))
-            }
-            // started outside the launcher: no injected input bridge; drive it like a desktop app
-            lastError = "\(game.name) was started outside NX Launcher+: controllers need it started from the stream."
-            return (.window(pid: host.processIdentifier), DesktopInputSink(display: CGMainDisplayID()))
+            return try await startGame(game, fullscreen: fullscreen, faceButtons: faceButtons)
         }
+    }
+
+    // MARK: streamed launcher
+
+    /// Starts `game` from the streamed launcher and switches the stream to it (or back into it, when it runs already).
+    func playFromLauncher(_ game: Game) {
+        guard launcherActive, let core else { return }
+        Task { @MainActor in
+            do {
+                let (t, s) = try await startGame(game, fullscreen: shared.fullscreen, faceButtons: shared.faceButtons)
+                launcherGame = game
+                launcherInGame = true
+                await core.switchTarget(t, sink: homeSink(s))
+                log.info("launcher stream: playing \(game.name, privacy: .public)")
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    /// The stream shows the launcher again; the game keeps running (Resume picks it up).
+    func returnToLauncher() {
+        guard launcherActive, let core, let w = libraryWindow() else { return }
+        launcherInGame = false
+        w.orderFrontRegardless()
+        NSApp.activate()
+        let sink = launcherSink()
+        Task { await core.switchTarget(.windowID(CGWindowID(w.windowNumber)), sink: sink) }
+        log.info("launcher stream: back to the launcher")
+    }
+
+    /// The streamed game's window went away: the stream goes back to the launcher.
+    private func launcherFallback() -> (CaptureTarget, InputSink)? {
+        guard launcherActive, let w = libraryWindow() else { return nil }
+        launcherInGame = false
+        w.orderFrontRegardless()
+        NSApp.activate()
+        return (.windowID(CGWindowID(w.windowNumber)), launcherSink())
+    }
+
+    private func endLauncherSession() {
+        guard launcherActive else { return }
+        launcherActive = false
+        launcherGame = nil
+        launcherInGame = false
+        navigator?.remoteKind = nil
+        if let frame = savedLibraryFrame, let w = libraryWindow(), !w.styleMask.contains(.fullScreen) { w.setFrame(frame, display: true) }
+        savedLibraryFrame = nil
+    }
+
+    private func launcherSink() -> InputSink {
+        LauncherInputSink { [weak self] action, pressed in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.navigator?.remote(action, pressed: pressed) } }
+        }
+    }
+
+    private func homeSink(_ inner: InputSink) -> InputSink {
+        LauncherGameSink(inner: inner) { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.returnToLauncher() } }
+        }
+    }
+
+    private func libraryWindow() -> NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("library") == true }
+            ?? NSApp.windows.first { $0.title == "NX Launcher+" && $0.canBecomeMain }
+    }
+
+    /// Brings the library window up, shaped like the client's screen unless it is in full screen. Returns its window ID.
+    private func showLauncherWindow(aspect: Double) async throws -> CGWindowID {
+        if libraryWindow() == nil {
+            openLibrary?()
+            for _ in 0..<30 where libraryWindow() == nil { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        guard let w = libraryWindow() else { throw StreamError("The launcher window could not be opened") }
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        if !w.styleMask.contains(.fullScreen), let screen = w.screen ?? NSScreen.main, aspect > 0.5 {
+            if savedLibraryFrame == nil { savedLibraryFrame = w.frame }
+            let area = screen.visibleFrame
+            var size = NSSize(width: area.height * 0.92 * aspect, height: area.height * 0.92)
+            if size.width > area.width * 0.96 { size = NSSize(width: area.width * 0.96, height: area.width * 0.96 / aspect) }
+            w.setFrame(NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height),
+                       display: true)
+        }
+        w.orderFrontRegardless()
+        NSApp.activate()
+        return CGWindowID(w.windowNumber)
+    }
+
+    // MARK: games
+
+    private func startGame(_ game: Game, fullscreen: Bool, faceButtons: FaceButtonLayout) async throws -> (CaptureTarget, InputSink) {
+        var session = runner.sessions[game.id]
+        if session == nil && runner.hostApp(for: game) == nil {
+            session = try runner.launch(game, stream: .init(fullscreen: fullscreen))
+        }
+        // the game host (dmhost) is started by nxnative a moment later
+        var host = runner.hostApp(for: game)
+        let deadline = Date().addingTimeInterval(30)
+        while host == nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(200))
+            host = runner.hostApp(for: game)
+            if runner.sessions[game.id] == nil && host == nil { throw StreamError("\(game.name) quit while starting") }
+        }
+        guard let host else { throw StreamError("\(game.name) did not start") }
+        host.activate()
+        let bridge = GameRunner.remoteSocketPath(for: game)
+        if let sock = session?.remoteSocket ?? runner.sessions[game.id]?.remoteSocket ?? (GameInputSink.isAlive(bridge) ? bridge : nil) {
+            return (.window(pid: host.processIdentifier), GameInputSink(socketPath: sock, faceButtons: faceButtons))
+        }
+        // started outside the launcher: no injected input bridge; drive it like a desktop app
+        lastError = "\(game.name) was started outside NX Launcher+: controllers need it started from the stream."
+        return (.window(pid: host.processIdentifier), DesktopInputSink(display: CGMainDisplayID()))
     }
 
     private func handle(_ e: StreamEvent) {
@@ -279,6 +412,7 @@ final class StreamServer {
             runningApp = title
             if !isStreaming { statusText = "\(title) ready to stream" }
         case .appEnded:
+            endLauncherSession()
             runningApp = nil
             isStreaming = false
             statusText = "Ready"
@@ -291,6 +425,7 @@ final class StreamServer {
             statusText = runningApp.map { "\($0) running · stream paused" } ?? "Ready"
         case .controllers(let list):
             controllers = list
+            if launcherActive { navigator?.remoteKind = list.first?.kind }
         case .error(let msg):
             lastError = msg
         }
@@ -305,6 +440,7 @@ enum BoxArt {
         let icon: NSImage
         switch app.kind {
         case .game(let g): icon = GameIcons.icon(for: g)
+        case .launcher: icon = NSApp.applicationIconImage
         case .desktop: icon = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 300, weight: .regular).applying(.init(paletteColors: [.white]))) ?? NSImage()
         }

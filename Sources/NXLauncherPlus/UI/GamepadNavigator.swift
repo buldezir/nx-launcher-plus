@@ -12,7 +12,18 @@ final class GamepadNavigator {
     enum Style { case none, xbox, playStation, nintendo, generic }
 
     /// The connected controller's family, for button hints (none: show keyboard hints).
-    private(set) var style: Style = .none
+    var style: Style {
+        switch remoteKind {
+        case .xbox?: .xbox
+        case .playStation?: .playStation
+        case .nintendo?: .nintendo
+        case .steam?, .unknown?: .generic
+        case nil: localStyle
+        }
+    }
+    private(set) var localStyle: Style = .none
+    /// The streaming client's controller while the stream shows the launcher: its glyphs win over local pads.
+    var remoteKind: ControllerInfo.Kind?
     @ObservationIgnored var onAction: ((Action) -> Void)?
 
     @ObservationIgnored private var repeatTimer: Timer?
@@ -32,8 +43,17 @@ final class GamepadNavigator {
         refreshStyle()
     }
 
+    /// Input from a streaming client (LauncherInputSink): directions repeat while held, like a local pad.
+    func remote(_ action: Action, pressed: Bool) {
+        switch action {
+        case .left, .right, .up, .down: pressed ? hold(action) : letGo(action)
+        default: if pressed { onAction?(action) }
+        }
+    }
+
     /// SF Symbol for a face button on the current controller (a.circle, xmark.circle, …).
     func symbol(_ action: Action) -> String? {
+        if let remoteKind { return Self.remoteSymbol(action, kind: remoteKind) }
         guard let pad = GCController.current?.extendedGamepad ?? GCController.controllers().first?.extendedGamepad else { return nil }
         let button: GCControllerButtonInput? = switch action {
         case .confirm: pad.buttonA
@@ -48,10 +68,37 @@ final class GamepadNavigator {
         return button?.sfSymbolsName
     }
 
+    /// Clients report face buttons by position (south = A), so a Nintendo pad's south button reads "B".
+    private static func remoteSymbol(_ action: Action, kind: ControllerInfo.Kind) -> String? {
+        switch (kind, action) {
+        case (.playStation, .confirm): "xmark.circle"
+        case (.playStation, .back): "circle.circle"
+        case (.playStation, .secondary): "square.circle"
+        case (.playStation, .tertiary): "triangle.circle"
+        case (.playStation, .previousPage): "l1.rectangle.roundedbottom"
+        case (.playStation, .nextPage): "r1.rectangle.roundedbottom"
+        case (.nintendo, .confirm): "b.circle"
+        case (.nintendo, .back): "a.circle"
+        case (.nintendo, .secondary): "y.circle"
+        case (.nintendo, .tertiary): "x.circle"
+        case (.nintendo, .previousPage): "l.rectangle.roundedbottom"
+        case (.nintendo, .nextPage): "r.rectangle.roundedbottom"
+        case (.nintendo, .menu): "plus.circle"
+        case (_, .confirm): "a.circle"
+        case (_, .back): "b.circle"
+        case (_, .secondary): "x.circle"
+        case (_, .tertiary): "y.circle"
+        case (_, .previousPage): "lb.rectangle.roundedbottom"
+        case (_, .nextPage): "rb.rectangle.roundedbottom"
+        case (_, .menu): "line.3.horizontal.circle"
+        default: nil
+        }
+    }
+
     private func refreshStyle() {
-        guard let c = GCController.current ?? GCController.controllers().first, c.extendedGamepad != nil else { style = .none; return }
+        guard let c = GCController.current ?? GCController.controllers().first, c.extendedGamepad != nil else { localStyle = .none; return }
         let category = c.productCategory.lowercased()
-        style = c.extendedGamepad is GCXboxGamepad ? .xbox
+        localStyle = c.extendedGamepad is GCXboxGamepad ? .xbox
             : c.extendedGamepad is GCDualSenseGamepad || c.extendedGamepad is GCDualShockGamepad ? .playStation
             : category.contains("switch") || category.contains("joy-con") || category.contains("nintendo") ? .nintendo
             : .generic

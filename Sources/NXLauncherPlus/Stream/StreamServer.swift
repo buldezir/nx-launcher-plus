@@ -13,6 +13,7 @@ final class StreamConfig {
     var maxBitrateKbps: Int { didSet { save() } }
     var fullscreenGames: Bool { didSet { save() } }
     var offerDesktop: Bool { didSet { save() } }
+    var offerLauncher: Bool { didSet { save() } }
     var faceButtons: FaceButtonLayout { didSet { save() } }
 
     init() {
@@ -22,6 +23,7 @@ final class StreamConfig {
         maxBitrateKbps = d.object(forKey: "stream.maxBitrateKbps") as? Int ?? 80_000
         fullscreenGames = d.object(forKey: "stream.fullscreenGames") as? Bool ?? true
         offerDesktop = d.object(forKey: "stream.offerDesktop") as? Bool ?? true
+        offerLauncher = d.object(forKey: "stream.offerLauncher") as? Bool ?? true
         faceButtons = d.string(forKey: "stream.faceButtons").flatMap(FaceButtonLayout.init(rawValue:)) ?? .position
     }
 
@@ -32,6 +34,7 @@ final class StreamConfig {
         d.set(maxBitrateKbps, forKey: "stream.maxBitrateKbps")
         d.set(fullscreenGames, forKey: "stream.fullscreenGames")
         d.set(offerDesktop, forKey: "stream.offerDesktop")
+        d.set(offerLauncher, forKey: "stream.offerLauncher")
         d.set(faceButtons.rawValue, forKey: "stream.faceButtons")
     }
 }

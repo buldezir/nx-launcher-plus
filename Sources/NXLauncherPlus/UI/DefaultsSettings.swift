@@ -26,7 +26,7 @@ struct DefaultsSettings: View {
                 Toggle("Sync saves through iCloud Drive", isOn: $defaults.cloudEnabled)
                 LabeledContent("Folder") {
                     HStack {
-                        Text(defaults.cloudFolder.isEmpty ? "Chosen when turned on" : GameSettingsSheet.display(defaults.cloudFolder))
+                        Text(defaults.cloudFolder.isEmpty ? "Chosen when turned on" : PathDisplay.display(defaults.cloudFolder))
                             .foregroundStyle(defaults.cloudFolder.isEmpty ? .secondary : .primary)
                             .lineLimit(1).truncationMode(.middle)
                             .help(defaults.cloudFolder)

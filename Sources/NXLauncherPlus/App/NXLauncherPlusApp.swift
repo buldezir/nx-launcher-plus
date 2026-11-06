@@ -78,6 +78,7 @@ final class AppModel {
     private init() {
         runner = GameRunner(defaults: defaults, history: history)
         server = StreamServer(library: library, runner: runner)
+        server.navigator = gamepad
         defaults.attach { [library] in library.games }
         library.onChange = { [defaults] _ in defaults.applyAll() }
     }
@@ -87,7 +88,15 @@ final class AppModel {
         if server.enabled { server.start() }
     }
 
+    /// Set by the library view: opens the library window again after it was closed.
+    var openLibrary: (() -> Void)? {
+        didSet { server.openLibrary = openLibrary }
+    }
+
+    /// Plays (or brings back) a game. While a client streams the launcher, the game starts for that stream instead.
     func play(_ game: Game) {
+        if server.launcherStreaming { server.playFromLauncher(game); return }
+        if runner.isRunning(game) { runner.activate(game); return }
         do { try runner.launch(game) } catch {
             NSAlert(error: error).runModal()
         }

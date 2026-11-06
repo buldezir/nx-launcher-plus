@@ -2,13 +2,19 @@ import Foundation
 
 /// An entry of the Moonlight app list.
 struct StreamApp: Sendable, Identifiable, Equatable {
-    enum Kind: Sendable, Equatable { case desktop, game(Game) }
+    enum Kind: Sendable, Equatable { case desktop, launcher, game(Game) }
     let id: Int32
     let title: String
     let kind: Kind
     let uuid: String
 
     static let desktopID: Int32 = 881_448_767
+    static let launcherID: Int32 = 881_448_768
+
+    /// The big-screen launcher itself: pick and start games from the client, the stream follows.
+    static func launcher() -> StreamApp {
+        StreamApp(id: launcherID, title: "NX Launcher+", kind: .launcher, uuid: "5E0B6F2A-2D7C-4C59-9C1E-6B1A4E8D2F31")
+    }
 
     static func desktop() -> StreamApp {
         StreamApp(id: desktopID, title: "Desktop", kind: .desktop, uuid: "8CB5C136-DA67-4F99-B4A1-F9CD35005CF4")

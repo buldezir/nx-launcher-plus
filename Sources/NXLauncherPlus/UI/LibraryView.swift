@@ -16,9 +16,11 @@ struct LibraryView: View {
     @State private var focusedID: Game.ID?
     @State private var zone: Zone = .shelf
     @State private var actionIndex = 0
-    @State private var settingsFor: Game?
+    @State private var settingsModel: BigSettingsModel?
     @FocusState private var keyboardFocus: Bool
     @AppStorage("ui.startFullScreen") private var startFullScreen = false
+    @Environment(\.openWindow) private var openWindow
+    @Environment(StreamServer.self) private var server
 
     private var games: [Game] { history.ordered(library.games) }
     private var focused: Game? { games.first { $0.id == focusedID } ?? games.first }
@@ -41,7 +43,11 @@ struct LibraryView: View {
                         HintBar(scale: s, hints: hints(for: game))
                     }
                 }
+                if let settingsModel {
+                    BigSettingsOverlay(model: settingsModel, scale: s)
+                }
             }
+            .animation(.easeOut(duration: 0.18), value: settingsModel?.game.id)
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .ignoresSafeArea()
@@ -56,13 +62,11 @@ struct LibraryView: View {
             keyboardFocus = true
             if focusedID == nil { focusedID = games.first?.id }
             gamepad.onAction = { handle($0) }
+            model.openLibrary = { [openWindow] in openWindow(id: "library") }
             if startFullScreen { enterFullScreen() }
         }
         .onChange(of: library.games) { _, _ in
             if focused == nil || !games.contains(where: { $0.id == focusedID }) { focusedID = games.first?.id }
-        }
-        .sheet(item: $settingsFor, onDismiss: { keyboardFocus = true }) { game in
-            GameSettingsSheet(game: game)
         }
         .navigationTitle("NX Launcher+")
     }
@@ -82,7 +86,7 @@ struct LibraryView: View {
         var list = [HeroAction(id: "play", title: running ? "Resume" : "Play", symbol: running ? "arrow.up.forward.app.fill" : "play.fill",
                                prominent: true) { play(game) }]
         if running { list.append(HeroAction(id: "quit", title: "Quit Game", symbol: "stop.fill") { runner.stop(game) }) }
-        list.append(HeroAction(id: "settings", title: "Settings", symbol: "slider.horizontal.3") { settingsFor = game })
+        list.append(HeroAction(id: "settings", title: "Settings", symbol: "slider.horizontal.3") { openSettings(game) })
         let saves = game.saveFolder(library: library.folder)
         if FileManager.default.fileExists(atPath: saves.path) {
             list.append(HeroAction(id: "saves", title: "Saves", symbol: "externaldrive.fill") { NSWorkspace.shared.open(saves) })
@@ -178,7 +182,7 @@ struct LibraryView: View {
         } else {
             Button("Play") { play(game) }
         }
-        Button("Settings…") { settingsFor = game }
+        Button("Settings…") { openSettings(game) }
         Divider()
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([game.bundleURL]) }
         Button("Open Saves Folder") { NSWorkspace.shared.open(game.saveFolder(library: library.folder)) }
@@ -224,8 +228,8 @@ struct LibraryView: View {
     }
 
     private func handle(_ action: GamepadNavigator.Action) {
-        if settingsFor != nil {
-            if action == .back { settingsFor = nil }
+        if let settingsModel {
+            withAnimation(.snappy(duration: 0.15)) { settingsModel.handle(action) }
             return
         }
         guard let game = focused else { if action == .confirm { model.chooseLibraryFolder() }; return }
@@ -236,7 +240,7 @@ struct LibraryView: View {
         case (.shelf, .nextPage): move(4)
         case (.shelf, .up): withAnimation(.snappy(duration: 0.15)) { zone = .actions; actionIndex = 0 }
         case (.shelf, .confirm): play(game)
-        case (.shelf, .secondary): settingsFor = game
+        case (.shelf, .secondary): openSettings(game)
         case (.shelf, .tertiary): if runner.isRunning(game) { runner.stop(game) }
         case (.actions, .left): withAnimation(.snappy(duration: 0.15)) { actionIndex = max(0, actionIndex - 1) }
         case (.actions, .right):
@@ -245,7 +249,7 @@ struct LibraryView: View {
         case (.actions, .confirm):
             let list = actions(for: game)
             if list.indices.contains(actionIndex) { list[actionIndex].run() }
-        case (_, .menu): toggleFullScreen()
+        case (_, .menu): if !server.launcherStreaming { toggleFullScreen() }
         default: break
         }
     }
@@ -259,11 +263,13 @@ struct LibraryView: View {
         case .downArrow: handle(.down)
         case .return, .space: handle(.confirm)
         case .escape: handle(.back)
+        case .delete: if settingsModel != nil || cmd { handle(.tertiary) }
+        case .pageUp: handle(.previousPage)
+        case .pageDown: handle(.nextPage)
         case .home: if let g = games.first { focus(g) }
         case .end: if let g = games.last { focus(g) }
         default:
             if cmd, press.characters == "i" { handle(.secondary); return .handled }
-            if cmd, press.key == .delete { handle(.tertiary); return .handled }
             // type a letter to jump to the next game starting with it
             guard !cmd, let c = press.characters.first, c.isLetter || c.isNumber else { return .ignored }
             jump(to: c)
@@ -289,8 +295,13 @@ struct LibraryView: View {
         if let g = order.first(where: { $0.name.lowercased().hasPrefix(String(c).lowercased()) }) { focus(g) }
     }
 
-    private func play(_ game: Game) {
-        if runner.isRunning(game) { runner.activate(game) } else { model.play(game) }
+    private func play(_ game: Game) { model.play(game) }
+
+    private func openSettings(_ game: Game) {
+        let m = BigSettingsModel(game: game, defaults: defaults)
+        m.onClose = { withAnimation(.easeOut(duration: 0.18)) { settingsModel = nil }; keyboardFocus = true }
+        withAnimation(.easeOut(duration: 0.18)) { settingsModel = m }
+        keyboardFocus = true
     }
 
     private func toggleFullScreen() { (NSApp.keyWindow ?? NSApp.mainWindow)?.toggleFullScreen(nil) }
@@ -467,6 +478,7 @@ struct HintBar: View {
 
     let scale: CGFloat
     let hints: [Hint]
+    var inset: CGFloat = 64
     @Environment(GamepadNavigator.self) private var gamepad
 
     var body: some View {
@@ -490,7 +502,7 @@ struct HintBar: View {
         }
         .font(.system(size: 16 * scale, weight: .semibold))
         .foregroundStyle(.white.opacity(0.85))
-        .padding(.horizontal, 64 * scale)
+        .padding(.horizontal, inset * scale)
         .padding(.vertical, 16 * scale)
         .background(.black.opacity(0.35))
     }
