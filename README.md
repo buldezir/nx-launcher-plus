@@ -2,10 +2,15 @@
 
 A small native macOS app (Apple silicon, macOS 26+) with two jobs:
 
-1. **Launcher** for games built with [NX2Apple](https://github.com/LNPANDY/NX2Apple) for “This Mac”: a compact grid of
-   every `<TitleID>.app` in your library folder (default `~/NX2Apple`). Double-click to play. **Settings…** edits the
-   game's own launch options from its `dm/launcher.json`, stored where `nxnative` reads them (`org.nxnative.<titleid>`
-   defaults). Other actions: open saves, open log, show in Finder, quit.
+1. **Launcher** for games built with [NX2Apple](https://github.com/LNPANDY/NX2Apple) for “This Mac”: a big-screen home
+   for every `<TitleID>.app` in your library folder (default `~/NX2Apple`). The selected game's art fills the screen,
+   with its title, details (genre, last played, playtime, cloud saves) and actions above a shelf of large tiles, most
+   recently played first. Use it from the couch with a controller: D-pad or stick to move, A to play, X for settings,
+   Y to quit a running game, ↑ to the action buttons, B to go back, LB/RB to page, Menu for full screen. With a keyboard:
+   arrows, Return, Esc, ⌘I settings, ⌘⌫ quit game, or type a letter to jump. Hints at the bottom show the connected
+   controller's buttons. Settings → General can open it in full screen. **Settings…** edits the game's own launch
+   options from its `dm/launcher.json`, stored where `nxnative` reads them (`org.nxnative.<titleid>` defaults).
+   Right-click a tile for more: open saves, open log, show in Finder.
    - **Settings → Defaults** sets launch options for every game (e.g. Fullscreen, MetalFX, language). A game's own
      choice wins: in its Settings sheet a game-specific value is marked ⟲ (click to go back to the default). Shared
      values reach a game through the launch environment, so they apply when the game starts from NX Launcher+, and only
@@ -78,8 +83,10 @@ own exported `dm_pad_set_player` / `dm_pad_players` / `dm_touch_set`.
 Sources/
   NXLauncherPlus/
     App/            SwiftUI app, menu bar extra, AppModel
-    Library/        Game model, launcher.json settings, shared defaults and cloud saves, library watcher, runner
-    UI/             Library grid, per-game settings sheet, Defaults settings, streaming panels, pairing prompt
+    Library/        Game model, launcher.json settings, shared defaults and cloud saves, play history, library
+                    watcher, runner
+    UI/             Big-screen home, controller navigation, per-game settings sheet, Defaults settings, streaming
+                    panels, pairing prompt
     Stream/
       Crypto/       host RSA identity and cert (openssl), DER/PEM, AES-ECB/CBC/GCM
       Net/          HTTP/1.1 + TLS server (Network.framework)

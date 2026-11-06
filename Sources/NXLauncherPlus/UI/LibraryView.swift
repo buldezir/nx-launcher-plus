@@ -1,59 +1,174 @@
 import AppKit
 import SwiftUI
 
+/// The big-screen home: the focused game's art fills the background, its title and actions sit above a shelf of large
+/// tiles. Works from the couch with a controller (D-pad/stick, A, B, X, Y, shoulders), the keyboard or the mouse.
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(GameLibrary.self) private var library
     @Environment(GameRunner.self) private var runner
-    @Environment(StreamServer.self) private var server
-    @State private var selection: Game.ID?
-    @State private var settingsFor: Game?
-    @State private var search = ""
+    @Environment(PlayHistory.self) private var history
+    @Environment(GameDefaults.self) private var defaults
+    @Environment(GamepadNavigator.self) private var gamepad
 
-    private var shown: [Game] {
-        search.isEmpty ? library.games : library.games.filter { $0.name.localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search) }
-    }
+    enum Zone: Equatable { case shelf, actions }
+
+    @State private var focusedID: Game.ID?
+    @State private var zone: Zone = .shelf
+    @State private var actionIndex = 0
+    @State private var settingsFor: Game?
+    @FocusState private var keyboardFocus: Bool
+    @AppStorage("ui.startFullScreen") private var startFullScreen = false
+
+    private var games: [Game] { history.ordered(library.games) }
+    private var focused: Game? { games.first { $0.id == focusedID } ?? games.first }
 
     var body: some View {
-        Group {
-            if library.games.isEmpty {
-                emptyState
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 160), spacing: 18)], spacing: 22) {
-                        ForEach(shown) { game in
-                            GameTile(game: game, selected: selection == game.id, running: runner.isRunning(game),
-                                     play: { model.play(game) }, settings: { settingsFor = game })
-                                .onTapGesture(count: 2) { model.play(game) }
-                                .simultaneousGesture(TapGesture().onEnded { selection = game.id })
+        GeometryReader { geo in
+            let s = min(max(min(geo.size.width / 1600, geo.size.height / 900), 0.62), 1.6)
+            ZStack {
+                Backdrop(game: focused, size: geo.size)
+                VStack(alignment: .leading, spacing: 0) {
+                    TopBar(scale: s)
+                    if games.isEmpty {
+                        emptyState(s)
+                    } else if let game = focused {
+                        Spacer(minLength: 12 * s)
+                        hero(game, s)
+                            .padding(.horizontal, 64 * s)
+                        Spacer(minLength: 24 * s)
+                        shelf(s)
+                        HintBar(scale: s, hints: hints(for: game))
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .ignoresSafeArea()
+        .frame(minWidth: 900, minHeight: 560)
+        .background(Color.black)
+        .preferredColorScheme(.dark)
+        .focusable()
+        .focused($keyboardFocus)
+        .focusEffectDisabled()
+        .onKeyPress(phases: .down, action: key)
+        .onAppear {
+            keyboardFocus = true
+            if focusedID == nil { focusedID = games.first?.id }
+            gamepad.onAction = { handle($0) }
+            if startFullScreen { enterFullScreen() }
+        }
+        .onChange(of: library.games) { _, _ in
+            if focused == nil || !games.contains(where: { $0.id == focusedID }) { focusedID = games.first?.id }
+        }
+        .sheet(item: $settingsFor, onDismiss: { keyboardFocus = true }) { game in
+            GameSettingsSheet(game: game)
+        }
+        .navigationTitle("NX Launcher+")
+    }
+
+    // MARK: Hero
+
+    private struct HeroAction: Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+        var prominent = false
+        let run: () -> Void
+    }
+
+    private func actions(for game: Game) -> [HeroAction] {
+        let running = runner.isRunning(game)
+        var list = [HeroAction(id: "play", title: running ? "Resume" : "Play", symbol: running ? "arrow.up.forward.app.fill" : "play.fill",
+                               prominent: true) { play(game) }]
+        if running { list.append(HeroAction(id: "quit", title: "Quit Game", symbol: "stop.fill") { runner.stop(game) }) }
+        list.append(HeroAction(id: "settings", title: "Settings", symbol: "slider.horizontal.3") { settingsFor = game })
+        let saves = game.saveFolder(library: library.folder)
+        if FileManager.default.fileExists(atPath: saves.path) {
+            list.append(HeroAction(id: "saves", title: "Saves", symbol: "externaldrive.fill") { NSWorkspace.shared.open(saves) })
+        }
+        return list
+    }
+
+    @ViewBuilder private func hero(_ game: Game, _ s: CGFloat) -> some View {
+        let running = runner.isRunning(game)
+        VStack(alignment: .leading, spacing: 18 * s) {
+            if running {
+                Label("Running", systemImage: "circle.fill")
+                    .font(.system(size: 15 * s, weight: .bold)).foregroundStyle(.green)
+                    .labelStyle(.titleAndIcon).imageScale(.small)
+                    .padding(.horizontal, 12 * s).padding(.vertical, 6 * s)
+                    .background(.green.opacity(0.16), in: Capsule())
+            }
+            Text(game.name)
+                .font(.system(size: 64 * s, weight: .heavy))
+                .lineLimit(2).minimumScaleFactor(0.6)
+                .shadow(color: .black.opacity(0.5), radius: 12, y: 2)
+                .frame(maxWidth: 900 * s, alignment: .leading)
+                .contentTransition(.opacity)
+            metadata(game, s)
+            HStack(spacing: 14 * s) {
+                ForEach(Array(actions(for: game).enumerated()), id: \.element.id) { i, a in
+                    HeroButton(title: a.title, symbol: a.symbol, prominent: a.prominent && zone == .shelf, scale: s,
+                               focused: zone == .actions && actionIndex == i) {
+                        zone = .actions; actionIndex = i; a.run()
+                    }
+                }
+            }
+            .padding(.top, 6 * s)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.easeOut(duration: 0.2), value: game.id)
+    }
+
+    @ViewBuilder private func metadata(_ game: Game, _ s: CGFloat) -> some View {
+        let items: [(String, String)] = [
+            game.genre.map { ("tag.fill", $0) },
+            history.lastPlayed[game.id].map { ("clock.fill", "Played " + $0.formatted(.relative(presentation: .named))) },
+            history.playtimeText(game).map { ("hourglass", $0) },
+            { if case .on = defaults.cloudMode(for: game) { return ("icloud.fill", "Cloud saves") }; return nil }(),
+            game.version.isEmpty ? nil : ("number", "v\(game.version)"),
+        ].compactMap { $0 }
+        HStack(spacing: 22 * s) {
+            ForEach(items, id: \.1) { icon, text in
+                Label(text, systemImage: icon)
+            }
+        }
+        .font(.system(size: 18 * s, weight: .medium))
+        .foregroundStyle(.white.opacity(0.75))
+        .labelStyle(.titleAndIcon)
+    }
+
+    // MARK: Shelf
+
+    @ViewBuilder private func shelf(_ s: CGFloat) -> some View {
+        let tile = 220 * s
+        VStack(alignment: .leading, spacing: 14 * s) {
+            Text("Library").font(.system(size: 22 * s, weight: .bold)).foregroundStyle(.white.opacity(0.9))
+                .padding(.horizontal, 64 * s)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 22 * s) {
+                        ForEach(games) { game in
+                            GameTile(game: game, size: tile, focused: zone == .shelf && game.id == focused?.id,
+                                     current: game.id == focused?.id, running: runner.isRunning(game))
+                                .id(game.id)
+                                .onTapGesture(count: 2) { focus(game); play(game) }
+                                .onTapGesture { focus(game) }
                                 .contextMenu { menu(for: game) }
                         }
                     }
-                    .padding(20)
+                    .padding(.horizontal, 64 * s)
+                    .padding(.vertical, 22 * s)   // room for the focused tile's scale and glow
                 }
-                .background(Color(nsColor: .windowBackgroundColor))
-                .onKeyPress(.return) {
-                    if let id = selection, let g = library.game(id: id) { model.play(g); return .handled }
-                    return .ignored
+                .scrollClipDisabled()
+                .onChange(of: focusedID) { _, id in
+                    withAnimation(.snappy(duration: 0.25)) { proxy.scrollTo(id, anchor: UnitPoint(x: 0.25, y: 0.5)) }
                 }
             }
+            .frame(height: tile + 44 * s)
         }
-        .navigationTitle("NX Launcher+")
-        .navigationSubtitle(subtitle)
-        .searchable(text: $search, placement: .toolbar, prompt: "Filter")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                StreamToolbarButton()
-            }
-        }
-        .sheet(item: $settingsFor) { game in
-            GameSettingsSheet(game: game)
-        }
-    }
-
-    private var subtitle: String {
-        let n = library.games.count
-        return "\(n) game\(n == 1 ? "" : "s") · \((library.folder.path as NSString).abbreviatingWithTildeInPath)"
+        .padding(.bottom, 10 * s)
     }
 
     @ViewBuilder private func menu(for game: Game) -> some View {
@@ -61,7 +176,7 @@ struct LibraryView: View {
             Button("Bring to Front") { runner.activate(game) }
             Button("Quit Game") { runner.stop(game) }
         } else {
-            Button("Play") { model.play(game) }
+            Button("Play") { play(game) }
         }
         Button("Settings…") { settingsFor = game }
         Divider()
@@ -76,62 +191,307 @@ struct LibraryView: View {
         }
     }
 
-    private var emptyState: some View {
-        ContentUnavailableView {
-            Label("No Games", systemImage: "gamecontroller")
-        } description: {
+    // MARK: Empty
+
+    @ViewBuilder private func emptyState(_ s: CGFloat) -> some View {
+        VStack(spacing: 20 * s) {
+            Spacer()
+            Image(systemName: "gamecontroller").font(.system(size: 72 * s, weight: .light)).foregroundStyle(.white.opacity(0.6))
+            Text("No Games").font(.system(size: 44 * s, weight: .heavy))
             Text("Nothing built for the Mac in \((library.folder.path as NSString).abbreviatingWithTildeInPath).\nBuild a game with NX2Apple for “This Mac”, or choose its library folder.")
-        } actions: {
-            Button("Choose Folder…") { model.chooseLibraryFolder() }
+                .font(.system(size: 18 * s)).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center)
+            HeroButton(title: "Choose Folder", symbol: "folder.fill", prominent: true, scale: s, focused: true) { model.chooseLibraryFolder() }
+            Spacer()
         }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: Input
+
+    private func hints(for game: Game) -> [HintBar.Hint] {
+        let running = runner.isRunning(game)
+        var list: [HintBar.Hint] = []
+        if zone == .actions {
+            list.append(.init(action: .confirm, key: "return", title: "Select"))
+            list.append(.init(action: .back, key: "esc", title: "Back"))
+        } else {
+            list.append(.init(action: .confirm, key: "return", title: running ? "Resume" : "Play"))
+            list.append(.init(action: .secondary, key: "⌘I", title: "Settings"))
+            if running { list.append(.init(action: .tertiary, key: "⌘⌫", title: "Quit Game")) }
+        }
+        list.append(.init(action: .menu, key: "⌃⌘F", title: "Full Screen"))
+        return list
+    }
+
+    private func handle(_ action: GamepadNavigator.Action) {
+        if settingsFor != nil {
+            if action == .back { settingsFor = nil }
+            return
+        }
+        guard let game = focused else { if action == .confirm { model.chooseLibraryFolder() }; return }
+        switch (zone, action) {
+        case (.shelf, .left): move(-1)
+        case (.shelf, .right): move(1)
+        case (.shelf, .previousPage): move(-4)
+        case (.shelf, .nextPage): move(4)
+        case (.shelf, .up): withAnimation(.snappy(duration: 0.15)) { zone = .actions; actionIndex = 0 }
+        case (.shelf, .confirm): play(game)
+        case (.shelf, .secondary): settingsFor = game
+        case (.shelf, .tertiary): if runner.isRunning(game) { runner.stop(game) }
+        case (.actions, .left): withAnimation(.snappy(duration: 0.15)) { actionIndex = max(0, actionIndex - 1) }
+        case (.actions, .right):
+            withAnimation(.snappy(duration: 0.15)) { actionIndex = min(actions(for: game).count - 1, actionIndex + 1) }
+        case (.actions, .down), (.actions, .back): withAnimation(.snappy(duration: 0.15)) { zone = .shelf }
+        case (.actions, .confirm):
+            let list = actions(for: game)
+            if list.indices.contains(actionIndex) { list[actionIndex].run() }
+        case (_, .menu): toggleFullScreen()
+        default: break
+        }
+    }
+
+    private func key(_ press: KeyPress) -> KeyPress.Result {
+        let cmd = press.modifiers.contains(.command)
+        switch press.key {
+        case .leftArrow: handle(.left)
+        case .rightArrow: handle(.right)
+        case .upArrow: handle(.up)
+        case .downArrow: handle(.down)
+        case .return, .space: handle(.confirm)
+        case .escape: handle(.back)
+        case .home: if let g = games.first { focus(g) }
+        case .end: if let g = games.last { focus(g) }
+        default:
+            if cmd, press.characters == "i" { handle(.secondary); return .handled }
+            if cmd, press.key == .delete { handle(.tertiary); return .handled }
+            // type a letter to jump to the next game starting with it
+            guard !cmd, let c = press.characters.first, c.isLetter || c.isNumber else { return .ignored }
+            jump(to: c)
+        }
+        return .handled
+    }
+
+    private func move(_ delta: Int) {
+        guard !games.isEmpty else { return }
+        let i = games.firstIndex { $0.id == focused?.id } ?? 0
+        let j = min(max(i + delta, 0), games.count - 1)
+        if j != i { withAnimation(.snappy(duration: 0.18)) { focusedID = games[j].id } }
+    }
+
+    private func focus(_ game: Game) {
+        keyboardFocus = true
+        withAnimation(.snappy(duration: 0.18)) { focusedID = game.id; zone = .shelf }
+    }
+
+    private func jump(to c: Character) {
+        let start = (games.firstIndex { $0.id == focused?.id } ?? -1) + 1
+        let order = Array(games[start...]) + Array(games[..<start])
+        if let g = order.first(where: { $0.name.lowercased().hasPrefix(String(c).lowercased()) }) { focus(g) }
+    }
+
+    private func play(_ game: Game) {
+        if runner.isRunning(game) { runner.activate(game) } else { model.play(game) }
+    }
+
+    private func toggleFullScreen() { (NSApp.keyWindow ?? NSApp.mainWindow)?.toggleFullScreen(nil) }
+
+    private func enterFullScreen() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            if let w = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }), !w.styleMask.contains(.fullScreen) {
+                w.toggleFullScreen(nil)
+            }
+        }
+    }
+}
+
+// MARK: - Pieces
+
+/// The focused game's art: a dim, blurred wash over the whole screen and a sharp copy fading in from the right.
+private struct Backdrop: View {
+    let game: Game?
+    let size: CGSize
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let game {
+                let art = Image(nsImage: GameIcons.icon(for: game)).resizable().interpolation(.high)
+                ZStack {
+                    art.aspectRatio(contentMode: .fill)
+                        .frame(width: size.width, height: size.height)
+                        .blur(radius: 80).saturation(1.4).opacity(0.5)
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        art.aspectRatio(1, contentMode: .fill)
+                            .frame(width: min(size.height * 0.95, size.width * 0.62), height: size.height * 0.95)
+                            .clipped()
+                            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.9), location: 0.45),
+                                                         .init(color: .black, location: 1)], startPoint: .leading, endPoint: .trailing))
+                            .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
+                            .opacity(0.85)
+                    }
+                    .frame(width: size.width, height: size.height, alignment: .top)
+                }
+                .id(game.id)
+                .transition(.opacity)
+            }
+            // keep text legible: darker on the left and at the bottom
+            LinearGradient(colors: [.black.opacity(0.85), .black.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
+            LinearGradient(colors: [.clear, .black.opacity(0.4), .black.opacity(0.9)], startPoint: .center, endPoint: .bottom)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .animation(.easeInOut(duration: 0.35), value: game?.id)
+        .allowsHitTesting(false)
     }
 }
 
 private struct GameTile: View {
     let game: Game
-    let selected: Bool
+    let size: CGFloat
+    let focused: Bool
+    let current: Bool
     let running: Bool
-    let play: () -> Void
-    let settings: () -> Void
     @State private var hover = false
 
     var body: some View {
-        VStack(spacing: 8) {
-            ZStack(alignment: .bottomTrailing) {
-                Image(nsImage: GameIcons.icon(for: game))
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(1, contentMode: .fit)
-                    .frame(width: 112, height: 112)
-                    .shadow(color: .black.opacity(0.25), radius: hover ? 8 : 4, y: 2)
-                    .scaleEffect(hover ? 1.04 : 1)
-                if hover {
-                    HStack(spacing: 6) {
-                        Button(action: settings) { Image(systemName: "slider.horizontal.3") }
-                            .help("Settings")
-                        Button(action: play) { Image(systemName: running ? "arrow.up.forward.app" : "play.fill") }
-                            .help(running ? "Bring to front" : "Play")
-                    }
-                    .buttonStyle(.borderless)
-                    .padding(6)
-                    .background(.regularMaterial, in: Capsule())
-                    .offset(x: 6, y: 6)
-                    .transition(.opacity)
+        let corner = size * 0.075
+        Image(nsImage: GameIcons.icon(for: game))
+            .resizable().interpolation(.high)
+            .aspectRatio(1, contentMode: .fill)
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .overlay(alignment: .topLeading) {
+                if running {
+                    Circle().fill(.green).frame(width: size * 0.07, height: size * 0.07)
+                        .overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 2))
+                        .padding(size * 0.05)
                 }
             }
-            HStack(spacing: 4) {
-                if running { Circle().fill(.green).frame(width: 6, height: 6) }
-                Text(game.name)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
+            .overlay {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .strokeBorder(.white, lineWidth: focused ? max(3, size * 0.018) : 0)
             }
-            .frame(maxWidth: 140)
+            .shadow(color: focused ? .white.opacity(0.35) : .black.opacity(0.5), radius: focused ? size * 0.09 : 8, y: focused ? 0 : 4)
+            .scaleEffect(focused ? 1.1 : hover ? 1.04 : 1)
+            .opacity(current || hover ? 1 : 0.72)
+            .zIndex(focused ? 1 : 0)
+            .animation(.snappy(duration: 0.18), value: focused)
+            .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+            .help(game.name)
+            .accessibilityLabel(game.name)
+    }
+}
+
+private struct HeroButton: View {
+    let title: String
+    let symbol: String
+    let prominent: Bool
+    let scale: CGFloat
+    let focused: Bool
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 20 * scale, weight: .bold))
+                .padding(.horizontal, (prominent ? 34 : 24) * scale)
+                .padding(.vertical, 14 * scale)
+                .foregroundStyle(prominent || focused ? Color.black : Color.white)
+                .background(Capsule().fill(prominent || focused ? Color.white : Color.white.opacity(hover ? 0.22 : 0.14)))
+                .shadow(color: focused ? .white.opacity(0.45) : .clear, radius: 14 * scale)
+                .scaleEffect(focused ? 1.06 : 1)
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 12).fill(selected ? Color.accentColor.opacity(0.18) : .clear))
-        .contentShape(RoundedRectangle(cornerRadius: 12))
-        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
-        .help("\(game.name)\n\(game.id) · \(game.version)")
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .animation(.snappy(duration: 0.15), value: focused)
+    }
+}
+
+private struct TopBar: View {
+    let scale: CGFloat
+    @Environment(StreamServer.self) private var server
+    @State private var streamOpen = false
+
+    var body: some View {
+        HStack(spacing: 18 * scale) {
+            Text("NX Launcher+").font(.system(size: 18 * scale, weight: .heavy)).foregroundStyle(.white.opacity(0.9))
+            Spacer()
+            Button { streamOpen.toggle() } label: {
+                Label(streamText, systemImage: streamSymbol)
+                    .font(.system(size: 15 * scale, weight: .semibold))
+                    .foregroundStyle(server.isStreaming ? .green : server.enabled ? .white : .white.opacity(0.6))
+                    .padding(.horizontal, 12 * scale).padding(.vertical, 7 * scale)
+                    .background(.white.opacity(0.12), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("LAN streaming (Moonlight / Nightjar)")
+            .popover(isPresented: $streamOpen, arrowEdge: .bottom) {
+                StreamPanel().environment(server).frame(width: 300).padding(14)
+            }
+            SettingsLink {
+                Image(systemName: "gearshape.fill").font(.system(size: 17 * scale)).foregroundStyle(.white.opacity(0.8))
+                    .padding(7 * scale).background(.white.opacity(0.12), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Settings")
+            TimelineView(.periodic(from: .now, by: 15)) { ctx in
+                Text(ctx.date.formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: 20 * scale, weight: .semibold)).monospacedDigit()
+            }
+        }
+        .padding(.leading, 84)   // clear of the window buttons
+        .padding(.trailing, 40 * scale)
+        .padding(.top, 14)
+        .frame(height: 56 * max(scale, 0.9))
+    }
+
+    private var streamText: String {
+        server.isStreaming ? "Streaming" : server.enabled ? "Streaming ready" : "Streaming off"
+    }
+
+    private var streamSymbol: String {
+        server.isStreaming ? "dot.radiowaves.left.and.right"
+            : server.enabled ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash"
+    }
+}
+
+/// Button hints along the bottom: the connected controller's glyphs, else keyboard keys.
+struct HintBar: View {
+    struct Hint: Hashable {
+        let action: GamepadNavigator.Action
+        let key: String
+        let title: String
+    }
+
+    let scale: CGFloat
+    let hints: [Hint]
+    @Environment(GamepadNavigator.self) private var gamepad
+
+    var body: some View {
+        HStack(spacing: 26 * scale) {
+            if gamepad.style != .none {
+                Label("Controller", systemImage: "gamecontroller.fill").foregroundStyle(.white.opacity(0.5))
+            }
+            Spacer()
+            ForEach(hints, id: \.self) { h in
+                HStack(spacing: 8 * scale) {
+                    if gamepad.style != .none, let symbol = gamepad.symbol(h.action) {
+                        Image(systemName: symbol).font(.system(size: 22 * scale))
+                    } else {
+                        Text(h.key).font(.system(size: 13 * scale, weight: .bold)).monospaced()
+                            .padding(.horizontal, 7 * scale).padding(.vertical, 3 * scale)
+                            .background(RoundedRectangle(cornerRadius: 5 * scale).strokeBorder(.white.opacity(0.5)))
+                    }
+                    Text(h.title)
+                }
+            }
+        }
+        .font(.system(size: 16 * scale, weight: .semibold))
+        .foregroundStyle(.white.opacity(0.85))
+        .padding(.horizontal, 64 * scale)
+        .padding(.vertical, 16 * scale)
+        .background(.black.opacity(0.35))
     }
 }

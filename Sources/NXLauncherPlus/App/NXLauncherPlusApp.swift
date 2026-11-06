@@ -14,9 +14,12 @@ struct NXLauncherPlusApp: App {
                 .environment(model.runner)
                 .environment(model.server)
                 .environment(model.defaults)
+                .environment(model.history)
+                .environment(model.gamepad)
         }
-        .defaultSize(width: 760, height: 480)
-        .windowToolbarStyle(.unifiedCompact)
+        .defaultSize(width: 1280, height: 760)
+        .windowStyle(.hiddenTitleBar)
+        .windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Library") {
@@ -67,11 +70,13 @@ final class AppModel {
 
     let library = GameLibrary()
     let defaults = GameDefaults()
+    let history = PlayHistory()
+    let gamepad = GamepadNavigator()
     let runner: GameRunner
     let server: StreamServer
 
     private init() {
-        runner = GameRunner(defaults: defaults)
+        runner = GameRunner(defaults: defaults, history: history)
         server = StreamServer(library: library, runner: runner)
         defaults.attach { [library] in library.games }
         library.onChange = { [defaults] _ in defaults.applyAll() }

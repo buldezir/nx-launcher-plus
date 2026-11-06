@@ -1,22 +1,6 @@
 import AppKit
 import SwiftUI
 
-struct StreamToolbarButton: View {
-    @Environment(StreamServer.self) private var server
-    @State private var open = false
-
-    var body: some View {
-        Button { open.toggle() } label: {
-            Label("Streaming", systemImage: server.isStreaming ? "dot.radiowaves.left.and.right" : (server.enabled ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash"))
-                .foregroundStyle(server.isStreaming ? Color.green : (server.enabled ? Color.primary : Color.secondary))
-        }
-        .help("LAN streaming (Moonlight / Nightjar)")
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            StreamPanel().environment(server).frame(width: 300).padding(14)
-        }
-    }
-}
-
 /// Status + quick controls, shared by the toolbar popover and the menu bar.
 struct StreamPanel: View {
     @Environment(StreamServer.self) private var server
@@ -156,6 +140,7 @@ struct SettingsView: View {
 private struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(GameLibrary.self) private var library
+    @AppStorage("ui.startFullScreen") private var startFullScreen = false
 
     var body: some View {
         Form {
@@ -166,6 +151,7 @@ private struct GeneralSettings: View {
                 }
             }
             LabeledContent("Games found", value: "\(library.games.count)")
+            Toggle("Open the library in full screen", isOn: $startFullScreen)
             Text("A game's Settings… edits its own launch options, the same ones its Option-click window in Finder shows. Settings › Defaults sets them for every game.")
                 .font(.caption).foregroundStyle(.secondary)
         }

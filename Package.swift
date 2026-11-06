@@ -42,6 +42,7 @@ let package = Package(
                 .linkedFramework("VideoToolbox"),
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("CoreMedia"),
+                .linkedFramework("GameController"),
             ]
         ),
         .testTarget(

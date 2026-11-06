@@ -27,10 +27,26 @@ final class GameRunner {
     private(set) var sessions: [String: Session] = [:]
     @ObservationIgnored var onExit: ((Game) -> Void)?
     @ObservationIgnored private let defaults: GameDefaults
+    @ObservationIgnored private let history: PlayHistory
 
-    init(defaults: GameDefaults) { self.defaults = defaults }
+    /// Bumped when any app launches or quits, so views asking `isRunning` refresh for games started elsewhere too.
+    private(set) var appsChanged = 0
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
-    func isRunning(_ game: Game) -> Bool { sessions[game.id] != nil || hostApp(for: game) != nil }
+    init(defaults: GameDefaults, history: PlayHistory) {
+        self.defaults = defaults; self.history = history
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.appsChanged &+= 1 }
+            })
+        }
+    }
+
+    func isRunning(_ game: Game) -> Bool {
+        _ = appsChanged
+        return sessions[game.id] != nil || hostApp(for: game) != nil
+    }
 
     @discardableResult
     func launch(_ game: Game, stream: StreamOptions? = nil) throws -> Session {
@@ -62,6 +78,7 @@ final class GameRunner {
         try p.run()
         let s = Session(game: game, process: p, remoteSocket: socketPath)
         sessions[game.id] = s
+        history.started(game)
         log.info("started \(game.name, privacy: .public) (\(game.id, privacy: .public)) streamed=\(stream != nil)")
         return s
     }
@@ -90,6 +107,7 @@ final class GameRunner {
 
     private func ended(_ game: Game) {
         guard let s = sessions.removeValue(forKey: game.id) else { return }
+        history.ended(game, after: Date().timeIntervalSince(s.started))
         if let sock = s.remoteSocket { unlink(sock) }
         log.info("\(game.name, privacy: .public) exited (\(s.process.terminationStatus))")
         onExit?(game)
