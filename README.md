@@ -6,6 +6,16 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
    every `<TitleID>.app` in your library folder (default `~/NX2Apple`). Double-click to play. **Settings…** edits the
    game's own launch options from its `dm/launcher.json`, stored where `nxnative` reads them (`org.nxnative.<titleid>`
    defaults). Other actions: open saves, open log, show in Finder, quit.
+   - **Settings → Defaults** sets launch options for every game (e.g. Fullscreen, MetalFX, language). A game's own
+     choice wins: in its Settings sheet a game-specific value is marked ⟲ (click to go back to the default). Shared
+     values reach a game through the launch environment, so they apply when the game starts from NX Launcher+, and only
+     for values that game's launcher.json offers.
+   - **Cloud saves** use nxnative's own save sync: each game's save goes to `<folder>/<TitleID>/save.dmsync` in iCloud
+     Drive after it saves, and the newest copy comes back when the game starts. That is the same file the NX2Apple iPhone
+     app syncs, so pointing it at the iPhone app's folder shares saves between them. Turn it on for all games in
+     Settings → Defaults, or per game in its Settings sheet (Default / On / Off). The folder is written to the game's
+     `cloudSaves.folder` preference, the one NX2Apple's settings window uses, so starting the game from Finder syncs too.
+     The first time it is turned on, macOS asks to let NX Launcher+ access iCloud Drive.
 2. **LAN streaming host** that speaks the Moonlight / GameStream protocol (as a Sunshine-class host), so
    [Nightjar](https://github.com/RamazanKara/nightjar) and vanilla Moonlight clients can pair with the Mac, list the
    games and stream them. A **Desktop** entry streams the whole screen.
@@ -17,7 +27,9 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
 open "build/NX Launcher+.app"
 ```
 
-`CONFIG=debug ./scripts/build-app.sh` builds a debug bundle. Requires Xcode 27 / Swift 6.
+`CONFIG=debug ./scripts/build-app.sh` builds a debug bundle. Requires Xcode 27 / Swift 6. The app icon is an Icon
+Composer document, `Resources/AppIcon.icon`; `actool` compiles it into the bundle (Liquid Glass `Assets.car` plus
+`AppIcon.icns`). Edit it in Xcode's Icon Composer.
 
 The first time streaming starts, macOS asks for:
 
@@ -66,8 +78,8 @@ own exported `dm_pad_set_player` / `dm_pad_players` / `dm_touch_set`.
 Sources/
   NXLauncherPlus/
     App/            SwiftUI app, menu bar extra, AppModel
-    Library/        Game model, launcher.json settings, library folder watcher, process runner
-    UI/             Library grid, per-game settings sheet, streaming panels, pairing prompt
+    Library/        Game model, launcher.json settings, shared defaults and cloud saves, library watcher, runner
+    UI/             Library grid, per-game settings sheet, Defaults settings, streaming panels, pairing prompt
     Stream/
       Crypto/       host RSA identity and cert (openssl), DER/PEM, AES-ECB/CBC/GCM
       Net/          HTTP/1.1 + TLS server (Network.framework)

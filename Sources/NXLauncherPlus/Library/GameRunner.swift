@@ -6,7 +6,7 @@ import os
 let log = Logger(subsystem: "nxlauncherplus", category: "app")
 
 /// Starts games through their own `nxnative` (with `--no-launcher`, so the saved choices apply without its settings
-/// window) and tracks them until they exit. A streamed launch also injects NXRemote into the game host so remote
+/// window), with the shared defaults and cloud saves in the environment, and tracks them until they exit. A streamed launch also injects NXRemote into the game host so remote
 /// controllers reach it, and keeps the game focused while another app is in front.
 @Observable
 @MainActor
@@ -26,6 +26,9 @@ final class GameRunner {
 
     private(set) var sessions: [String: Session] = [:]
     @ObservationIgnored var onExit: ((Game) -> Void)?
+    @ObservationIgnored private let defaults: GameDefaults
+
+    init(defaults: GameDefaults) { self.defaults = defaults }
 
     func isRunning(_ game: Game) -> Bool { sessions[game.id] != nil || hostApp(for: game) != nil }
 
@@ -38,6 +41,10 @@ final class GameRunner {
         p.currentDirectoryURL = game.bundleURL.deletingLastPathComponent()
         var env = ProcessInfo.processInfo.environment
         env["DM_LAUNCHER"] = "0"
+        // shared defaults for settings the game has no saved choice for, and cloud saves (environment wins in nxnative)
+        env.merge(defaults.launchEnvironment(for: game)) { _, new in new }
+        env.merge(defaults.cloudEnvironment(for: game)) { _, new in new }
+        defaults.apply(to: game)
         var socketPath: String?
         if let stream {
             let path = Self.remoteSocketPath(for: game)

@@ -146,9 +146,10 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
+            DefaultsSettings().tabItem { Label("Defaults", systemImage: "slider.horizontal.3") }
             StreamingSettings().tabItem { Label("Streaming", systemImage: "antenna.radiowaves.left.and.right") }
         }
-        .frame(width: 520, height: 460)
+        .frame(width: 540, height: 560)
     }
 }
 
@@ -165,7 +166,7 @@ private struct GeneralSettings: View {
                 }
             }
             LabeledContent("Games found", value: "\(library.games.count)")
-            Text("Each game's own launch options (Option-click in Finder) are the same ones the launcher's Settings sheet edits.")
+            Text("A game's Settings… edits its own launch options, the same ones its Option-click window in Finder shows. Settings › Defaults sets them for every game.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)

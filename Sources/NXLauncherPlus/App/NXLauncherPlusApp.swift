@@ -13,6 +13,7 @@ struct NXLauncherPlusApp: App {
                 .environment(model.library)
                 .environment(model.runner)
                 .environment(model.server)
+                .environment(model.defaults)
         }
         .defaultSize(width: 760, height: 480)
         .windowToolbarStyle(.unifiedCompact)
@@ -30,6 +31,7 @@ struct NXLauncherPlusApp: App {
                 .environment(model)
                 .environment(model.library)
                 .environment(model.server)
+                .environment(model.defaults)
         }
 
         MenuBarExtra(isInserted: Binding(get: { model.server.enabled }, set: { _ in })) {
@@ -64,14 +66,19 @@ final class AppModel {
     static let shared = AppModel()
 
     let library = GameLibrary()
-    let runner = GameRunner()
+    let defaults = GameDefaults()
+    let runner: GameRunner
     let server: StreamServer
 
     private init() {
+        runner = GameRunner(defaults: defaults)
         server = StreamServer(library: library, runner: runner)
+        defaults.attach { [library] in library.games }
+        library.onChange = { [defaults] _ in defaults.applyAll() }
     }
 
     func start() {
+        defaults.applyAll()
         if server.enabled { server.start() }
     }
 

@@ -32,6 +32,36 @@ struct GameSetting: Identifiable, Hashable, Sendable {
     static func == (a: GameSetting, b: GameSetting) -> Bool { a.env == b.env && a.kind == b.kind && a.defaultValue == b.defaultValue }
     func hash(into h: inout Hasher) { h.combine(env) }
 
+    init(env: String, kind: Kind, section: String, label: String, note: String, defaultValue: String, basic: Bool,
+         needs: (env: String, value: String)?) {
+        self.env = env; self.kind = kind; self.section = section; self.label = label; self.note = note
+        self.defaultValue = defaultValue; self.basic = basic; self.needs = needs
+    }
+
+    /// Whether nxnative takes `v` for this setting (an option, the toggle's on/off, a number in range).
+    func accepts(_ v: String) -> Bool {
+        switch kind {
+        case .choice(let options): return options.contains { $0.value == v }
+        case .toggle(let on, let off): return v == on || v == off
+        case .range(let lo, let hi, _): return Double(v).map { $0 >= lo - 1e-9 && $0 <= hi + 1e-9 } ?? false
+        }
+    }
+
+    /// Two values that mean the same (ranges compare as numbers: "0" and "0.00").
+    func same(_ a: String, _ b: String) -> Bool {
+        if case .range = kind, let x = Double(a), let y = Double(b) { return abs(x - y) < 1e-9 }
+        return a == b
+    }
+
+    /// The same variable from another game: a choice gets that game's extra options.
+    func merging(_ other: GameSetting) -> GameSetting {
+        guard case .choice(let mine) = kind, case .choice(let theirs) = other.kind else { return self }
+        let extra = theirs.filter { t in !mine.contains { $0.value == t.value } }
+        guard !extra.isEmpty else { return self }
+        return GameSetting(env: env, kind: .choice(mine + extra), section: section, label: label, note: note,
+                           defaultValue: defaultValue, basic: basic || other.basic, needs: needs)
+    }
+
     init?(json: [String: Any]) {
         guard let env = json["env"] as? String, let kind = json["kind"] as? String else { return nil }
         self.env = env
@@ -81,9 +111,6 @@ struct GameSettingsStore {
     let game: Game
     private var defaults: UserDefaults? { UserDefaults(suiteName: game.bundleID) }
 
-    func value(for setting: GameSetting) -> String {
-        savedValue(for: setting.env) ?? setting.defaultValue
-    }
 
     func savedValue(for env: String) -> String? {
         switch defaults?.object(forKey: "launcher.\(env)") {
@@ -93,16 +120,16 @@ struct GameSettingsStore {
         }
     }
 
-    func set(_ value: String, for setting: GameSetting) {
-        if value == setting.defaultValue { defaults?.removeObject(forKey: "launcher.\(setting.env)") }
+    /// Saves a choice; one equal to `inherited` (what the setting is without a choice: the shared default or the game's
+    /// own) removes the key, so the game keeps following the shared defaults.
+    func set(_ value: String, for setting: GameSetting, inherited: String) {
+        if setting.same(value, inherited) { defaults?.removeObject(forKey: "launcher.\(setting.env)") }
         else { defaults?.set(value, forKey: "launcher.\(setting.env)") }
     }
 
+    func clear(_ setting: GameSetting) { defaults?.removeObject(forKey: "launcher.\(setting.env)") }
+
     func resetAll(_ settings: [GameSetting]) {
         for s in settings { defaults?.removeObject(forKey: "launcher.\(s.env)") }
-    }
-
-    func isCustomized(_ settings: [GameSetting]) -> Bool {
-        settings.contains { savedValue(for: $0.env) != nil && savedValue(for: $0.env) != $0.defaultValue }
     }
 }

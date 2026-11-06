@@ -11,7 +11,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resourc
 cp "$BIN/NXLauncherPlus" "$APP/Contents/MacOS/"
 cp "$BIN/libNXRemote.dylib" "$APP/Contents/Frameworks/"
 cp Resources/Info.plist "$APP/Contents/"
-[[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+# App icon: the Icon Composer document compiles to Assets.car (Liquid Glass) plus AppIcon.icns for older consumers
+xcrun actool --compile "$APP/Contents/Resources" --platform macosx --minimum-deployment-target 26.0 --app-icon AppIcon \
+  --output-partial-info-plist "build/AppIcon-partial.plist" --output-format human-readable-text Resources/AppIcon.icon >/dev/null
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 # Sign with the stable local identity (scripts/setup-signing.sh) so macOS permissions survive rebuilds;
 # ADHOC=1 signs ad-hoc instead. NXRemote is loaded into game hosts without library validation, so either works for it.

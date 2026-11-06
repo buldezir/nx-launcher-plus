@@ -14,6 +14,8 @@ final class GameLibrary {
         }
     }
 
+    /// Called after a rescan found a different set of games.
+    @ObservationIgnored var onChange: (([Game]) -> Void)?
     @ObservationIgnored private var source: DispatchSourceFileSystemObject?
     @ObservationIgnored private var pending: DispatchWorkItem?
 
@@ -31,7 +33,7 @@ final class GameLibrary {
         let items = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
         let found = items.filter { $0.pathExtension == "app" }.compactMap(Game.init(bundleURL:))
         let sorted = found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        if sorted != games { games = sorted }
+        if sorted != games { games = sorted; onChange?(sorted) }
     }
 
     private func watch() {

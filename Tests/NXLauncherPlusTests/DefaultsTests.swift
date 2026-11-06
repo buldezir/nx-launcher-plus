@@ -1,0 +1,96 @@
+import Foundation
+import Testing
+@testable import NXLauncherPlus
+
+/// A throwaway `<TitleID>.app` with an Info.plist, an executable nxnative and a launcher.json.
+private func makeGame(id: String, settings: [[String: Any]]) throws -> Game {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("nxl-tests-\(UUID().uuidString)")
+    let app = root.appendingPathComponent("\(id).app")
+    let fm = FileManager.default
+    try fm.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+    try fm.createDirectory(at: app.appendingPathComponent("Contents/Resources/dm"), withIntermediateDirectories: true)
+    let plist: [String: Any] = ["DMTitleID": id, "CFBundleIdentifier": "test.nxlauncherplus.\(UUID().uuidString.lowercased())",
+                                "CFBundleName": "Test \(id)"]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        .write(to: app.appendingPathComponent("Contents/Info.plist"))
+    let exe = app.appendingPathComponent("Contents/MacOS/nxnative")
+    try Data("#!/bin/sh\n".utf8).write(to: exe)
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+    try JSONSerialization.data(withJSONObject: ["schema": 1, "settings": settings])
+        .write(to: app.appendingPathComponent("Contents/Resources/dm/launcher.json"))
+    return try #require(Game(bundleURL: app))
+}
+
+private let fullscreen: [String: Any] = ["env": "DM_FULLSCREEN", "kind": "choice", "default": "0", "level": "basic",
+                                         "options": [["0", "Window"], ["1", "Fullscreen"]]]
+private let hud: [String: Any] = ["env": "DM_METAL_HUD", "kind": "toggle", "default": "0", "on": "1", "off": "0"]
+private let gain: [String: Any] = ["env": "DM_RUMBLE_GAIN", "kind": "range", "default": "1.0", "min": 0.0, "max": 3.0, "step": 0.1]
+
+@Test func settingAcceptsOnlyWhatTheGameOffers() throws {
+    let f = try #require(GameSetting(json: fullscreen)), g = try #require(GameSetting(json: gain))
+    #expect(f.accepts("1") && !f.accepts("2"))
+    #expect(g.accepts("2.5") && !g.accepts("3.5") && !g.accepts("x"))
+    #expect(g.same("1", "1.0") && !f.same("1", "1.0"))
+}
+
+@MainActor
+@Test func catalogMergesChoiceOptions() throws {
+    var lang: [String: Any] = ["env": "DM_LANG", "kind": "choice", "default": "en-US", "options": [["en-US", "English"]]]
+    let a = try makeGame(id: "0100000000000001", settings: [lang, hud])
+    lang["options"] = [["en-US", "English"], ["ja", "Japanese"]]
+    let b = try makeGame(id: "0100000000000002", settings: [lang])
+    let catalog = GameDefaults.catalog([a, b])
+    #expect(catalog.map(\.env) == ["DM_LANG", "DM_METAL_HUD"])
+    guard case .choice(let options) = catalog[0].kind else { Issue.record("not a choice"); return }
+    #expect(options.map(\.value) == ["en-US", "ja"])
+}
+
+@MainActor
+@Test func sharedDefaultsYieldToTheGamesOwnChoice() throws {
+    let game = try makeGame(id: "0100000000000003", settings: [fullscreen, hud, gain])
+    let defaults = GameDefaults()
+    defaults.resetLaunchOptions()
+    defer { defaults.resetLaunchOptions(); UserDefaults.standard.removePersistentDomain(forName: game.bundleID) }
+    defaults.set("1", for: "DM_FULLSCREEN")
+    defaults.set("1", for: "DM_METAL_HUD")
+    defaults.set("9", for: "DM_RUMBLE_GAIN")          // out of this game's range: not passed
+    #expect(defaults.launchEnvironment(for: game) == ["DM_FULLSCREEN": "1", "DM_METAL_HUD": "1"])
+
+    // the game's own choice equal to its tested default still wins over the shared value
+    let store = GameSettingsStore(game: game)
+    let f = try #require(GameSetting(json: fullscreen))
+    store.set("0", for: f, inherited: defaults.inherited(f))
+    #expect(store.savedValue(for: "DM_FULLSCREEN") == "0")
+    #expect(defaults.launchEnvironment(for: game) == ["DM_METAL_HUD": "1"])
+    // choosing the inherited value again goes back to following the defaults
+    store.set("1", for: f, inherited: defaults.inherited(f))
+    #expect(store.savedValue(for: "DM_FULLSCREEN") == nil)
+}
+
+@MainActor
+@Test func cloudSavesWriteTheGamesPreference() throws {
+    let game = try makeGame(id: "0100000000000004", settings: [])
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nxl-cloud-\(UUID().uuidString)").path
+    let defaults = GameDefaults(games: { [game] })
+    let saved = (defaults.cloudEnabled, defaults.cloudFolder)
+    defer {
+        defaults.setCloudChoice(.shared, for: game)
+        defaults.cloudEnabled = saved.0; defaults.cloudFolder = saved.1
+        UserDefaults.standard.removePersistentDomain(forName: game.bundleID)
+    }
+    defaults.cloudEnabled = false
+    defaults.cloudFolder = folder
+    #expect(defaults.cloudEnvironment(for: game).isEmpty && GameDefaults.gameCloudFolder(game) == nil)
+
+    defaults.cloudEnabled = true
+    #expect(GameDefaults.gameCloudFolder(game) == folder)
+    #expect(defaults.cloudEnvironment(for: game) == ["DM_SAVE_SYNC": folder])
+
+    defaults.setCloudChoice(.off, for: game)
+    #expect(GameDefaults.gameCloudFolder(game) == nil && defaults.cloudEnvironment(for: game) == ["DM_SAVE_SYNC": "0"])
+
+    defaults.setCloudChoice(.shared, for: game)
+    defaults.cloudEnabled = false
+    #expect(GameDefaults.gameCloudFolder(game) == nil)
+    #expect(GameDefaults.cloudSaveFile(folder: folder, game: game) == folder + "/0100000000000004/save.dmsync")
+}
