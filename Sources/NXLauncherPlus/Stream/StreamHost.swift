@@ -50,6 +50,7 @@ final class StreamServer {
     @ObservationIgnored var navigator: GamepadNavigator?
     @ObservationIgnored var openLibrary: (() -> Void)?
     @ObservationIgnored private var savedLibraryFrame: NSRect?
+    @ObservationIgnored private var savedLibraryStyle: NSWindow.StyleMask?
 
     @ObservationIgnored let library: GameLibrary
     @ObservationIgnored let runner: GameRunner
@@ -330,8 +331,12 @@ final class StreamServer {
         launcherGame = nil
         launcherInGame = false
         navigator?.remoteKind = nil
-        if let frame = savedLibraryFrame, let w = libraryWindow(), !w.styleMask.contains(.fullScreen) { w.setFrame(frame, display: true) }
+        if let w = libraryWindow() {
+            if let style = savedLibraryStyle { w.styleMask = style }
+            if let frame = savedLibraryFrame, !w.styleMask.contains(.fullScreen) { w.setFrame(frame, display: true) }
+        }
         savedLibraryFrame = nil
+        savedLibraryStyle = nil
     }
 
     private func launcherSink() -> InputSink {
@@ -346,10 +351,7 @@ final class StreamServer {
         }
     }
 
-    private func libraryWindow() -> NSWindow? {
-        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("library") == true }
-            ?? NSApp.windows.first { $0.title == "NX Launcher+" && $0.canBecomeMain }
-    }
+    private func libraryWindow() -> NSWindow? { LibraryWindow.find() }
 
     /// Brings the library window up, shaped like the client's screen unless it is in full screen. Returns its window ID.
     private func showLauncherWindow(aspect: Double) async throws -> CGWindowID {
@@ -361,6 +363,9 @@ final class StreamServer {
         if w.isMiniaturized { w.deminiaturize(nil) }
         if !w.styleMask.contains(.fullScreen), let screen = w.screen ?? NSScreen.main, aspect > 0.5 {
             if savedLibraryFrame == nil { savedLibraryFrame = w.frame }
+            // no title bar while streamed: the client would see the window buttons and macOS's "shared" indicator
+            if savedLibraryStyle == nil { savedLibraryStyle = w.styleMask }
+            w.styleMask.remove(.titled)
             let area = screen.visibleFrame
             var size = NSSize(width: area.height * 0.92 * aspect, height: area.height * 0.92)
             if size.width > area.width * 0.96 { size = NSSize(width: area.width * 0.96, height: area.width * 0.96 / aspect) }
@@ -408,7 +413,8 @@ final class StreamServer {
             lastError = "Pairing with \(name) failed: wrong PIN?"
         case .unpaired:
             pairedClients = core?.paired.all ?? []
-        case .appStarted(let title):
+        case .appStarted(let raw):
+            let title = raw.trimmingCharacters(in: .whitespaces)
             runningApp = title
             if !isStreaming { statusText = "\(title) ready to stream" }
         case .appEnded:
@@ -416,7 +422,8 @@ final class StreamServer {
             runningApp = nil
             isStreaming = false
             statusText = "Ready"
-        case .streaming(let app, let client, let p):
+        case .streaming(let raw, let client, let p):
+            let app = raw.trimmingCharacters(in: .whitespaces)
             isStreaming = true
             lastError = nil
             statusText = "Streaming \(app) to \(client) · \(p.width)×\(p.height)@\(p.fps) \(p.codec == .hevc ? "HEVC" : "H.264")"
@@ -454,7 +461,7 @@ enum BoxArt {
         icon.draw(in: NSRect(x: (size.width - side) / 2, y: 230, width: side, height: side))
         let para = NSMutableParagraphStyle(); para.alignment = .center; para.lineBreakMode = .byTruncatingTail
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 44, weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: para]
-        (app.title as NSString).draw(with: NSRect(x: 30, y: 70, width: size.width - 60, height: 130), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
+        (app.title.trimmingCharacters(in: .whitespaces) as NSString).draw(with: NSRect(x: 30, y: 70, width: size.width - 60, height: 130), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
         NSGraphicsContext.restoreGraphicsState()
         return rep.representation(using: .png, properties: [:])
     }

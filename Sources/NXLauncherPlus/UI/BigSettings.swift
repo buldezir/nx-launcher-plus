@@ -238,7 +238,7 @@ struct BigSettingsOverlay: View {
                         withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(model.rows[i].id, anchor: .center) }
                     }
                 }
-                HintBar(scale: s, hints: hints, inset: 20).clipShape(RoundedRectangle(cornerRadius: 12 * s))
+                HintBar(scale: s, hints: hints, inset: 20) { model.handle($0) }.clipShape(RoundedRectangle(cornerRadius: 12 * s))
             }
             .padding(28 * s)
             .frame(width: min(980 * s, 1400), alignment: .leading)

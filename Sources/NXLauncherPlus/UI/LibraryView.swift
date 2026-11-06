@@ -17,6 +17,7 @@ struct LibraryView: View {
     @State private var zone: Zone = .shelf
     @State private var actionIndex = 0
     @State private var settingsModel: BigSettingsModel?
+    @State private var isFullScreen = false
     @FocusState private var keyboardFocus: Bool
     @AppStorage("ui.startFullScreen") private var startFullScreen = false
     @Environment(\.openWindow) private var openWindow
@@ -40,7 +41,7 @@ struct LibraryView: View {
                             .padding(.horizontal, 64 * s)
                         Spacer(minLength: 24 * s)
                         shelf(s)
-                        HintBar(scale: s, hints: hints(for: game))
+                        HintBar(scale: s, hints: hints(for: game)) { handle($0) }
                     }
                 }
                 if let settingsModel {
@@ -69,6 +70,12 @@ struct LibraryView: View {
             if focused == nil || !games.contains(where: { $0.id == focusedID }) { focusedID = games.first?.id }
         }
         .navigationTitle("NX Launcher+")
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { n in
+            if (n.object as? NSWindow) == LibraryWindow.find() { isFullScreen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { n in
+            if (n.object as? NSWindow) == LibraryWindow.find() { isFullScreen = false }
+        }
     }
 
     // MARK: Hero
@@ -223,7 +230,9 @@ struct LibraryView: View {
             list.append(.init(action: .secondary, key: "⌘I", title: "Settings"))
             if running { list.append(.init(action: .tertiary, key: "⌘⌫", title: "Quit Game")) }
         }
-        list.append(.init(action: .menu, key: "⌃⌘F", title: "Full Screen"))
+        if !server.launcherStreaming {   // the client is full screen already; the Mac window follows its shape
+            list.append(.init(action: .menu, key: "⌃⌘F", title: isFullScreen ? "Exit Full Screen" : "Full Screen"))
+        }
         return list
     }
 
@@ -269,6 +278,10 @@ struct LibraryView: View {
         case .home: if let g = games.first { focus(g) }
         case .end: if let g = games.last { focus(g) }
         default:
+            // ⌃⌘F: macOS 26 moved the menu's Enter Full Screen to fn-F, so the familiar shortcut is handled here
+            if cmd, press.modifiers.contains(.control), press.key.character == "f" || press.characters == "\u{06}" {
+                handle(.menu); return .handled
+            }
             if cmd, press.characters == "i" { handle(.secondary); return .handled }
             // type a letter to jump to the next game starting with it
             guard !cmd, let c = press.characters.first, c.isLetter || c.isNumber else { return .ignored }
@@ -304,13 +317,11 @@ struct LibraryView: View {
         keyboardFocus = true
     }
 
-    private func toggleFullScreen() { (NSApp.keyWindow ?? NSApp.mainWindow)?.toggleFullScreen(nil) }
+    private func toggleFullScreen() { LibraryWindow.find()?.toggleFullScreen(nil) }
 
     private func enterFullScreen() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            if let w = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }), !w.styleMask.contains(.fullScreen) {
-                w.toggleFullScreen(nil)
-            }
+            if let w = LibraryWindow.find(), !w.styleMask.contains(.fullScreen) { w.toggleFullScreen(nil) }
         }
     }
 }
@@ -452,7 +463,7 @@ private struct TopBar: View {
                     .font(.system(size: 20 * scale, weight: .semibold)).monospacedDigit()
             }
         }
-        .padding(.leading, 84)   // clear of the window buttons
+        .padding(.leading, server.launcherActive ? 40 * scale : 84)   // clear of the window buttons (none while streamed)
         .padding(.trailing, 40 * scale)
         .padding(.top, 14)
         .frame(height: 56 * max(scale, 0.9))
@@ -468,7 +479,16 @@ private struct TopBar: View {
     }
 }
 
-/// Button hints along the bottom: the connected controller's glyphs, else keyboard keys.
+/// The library window (the SwiftUI `Window(id: "library")` scene), for full screen and stream capture.
+@MainActor
+enum LibraryWindow {
+    static func find() -> NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("library") == true }
+            ?? NSApp.windows.first { $0.title == "NX Launcher+" && $0.canBecomeMain }
+    }
+}
+
+/// Button hints along the bottom: the connected controller's glyphs, else keyboard keys. Each hint is also a button.
 struct HintBar: View {
     struct Hint: Hashable {
         let action: GamepadNavigator.Action
@@ -479,7 +499,9 @@ struct HintBar: View {
     let scale: CGFloat
     let hints: [Hint]
     var inset: CGFloat = 64
+    var onTap: ((GamepadNavigator.Action) -> Void)?
     @Environment(GamepadNavigator.self) private var gamepad
+    @State private var hovered: GamepadNavigator.Action?
 
     var body: some View {
         HStack(spacing: 26 * scale) {
@@ -488,16 +510,24 @@ struct HintBar: View {
             }
             Spacer()
             ForEach(hints, id: \.self) { h in
-                HStack(spacing: 8 * scale) {
-                    if gamepad.style != .none, let symbol = gamepad.symbol(h.action) {
-                        Image(systemName: symbol).font(.system(size: 22 * scale))
-                    } else {
-                        Text(h.key).font(.system(size: 13 * scale, weight: .bold)).monospaced()
-                            .padding(.horizontal, 7 * scale).padding(.vertical, 3 * scale)
-                            .background(RoundedRectangle(cornerRadius: 5 * scale).strokeBorder(.white.opacity(0.5)))
+                Button { onTap?(h.action) } label: {
+                    HStack(spacing: 8 * scale) {
+                        if gamepad.style != .none, let symbol = gamepad.symbol(h.action) {
+                            Image(systemName: symbol).font(.system(size: 22 * scale))
+                        } else {
+                            Text(h.key).font(.system(size: 13 * scale, weight: .bold)).monospaced()
+                                .padding(.horizontal, 7 * scale).padding(.vertical, 3 * scale)
+                                .background(RoundedRectangle(cornerRadius: 5 * scale).strokeBorder(.white.opacity(0.5)))
+                        }
+                        Text(h.title)
                     }
-                    Text(h.title)
+                    .padding(.horizontal, 10 * scale).padding(.vertical, 5 * scale)
+                    .background(Capsule().fill(.white.opacity(hovered == h.action ? 0.16 : 0)))
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
+                .disabled(onTap == nil)
+                .onHover { hovered = $0 ? h.action : (hovered == h.action ? nil : hovered) }
             }
         }
         .font(.system(size: 16 * scale, weight: .semibold))

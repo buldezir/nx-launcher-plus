@@ -12,8 +12,10 @@ struct StreamApp: Sendable, Identifiable, Equatable {
     static let launcherID: Int32 = 881_448_768
 
     /// The big-screen launcher itself: pick and start games from the client, the stream follows.
+    /// Moonlight sorts apps by lowercased name (code units), so the leading space puts it first; Nightjar keeps the host's
+    /// order, which lists it first anyway.
     static func launcher() -> StreamApp {
-        StreamApp(id: launcherID, title: "NX Launcher+", kind: .launcher, uuid: "5E0B6F2A-2D7C-4C59-9C1E-6B1A4E8D2F31")
+        StreamApp(id: launcherID, title: " NX Launcher+", kind: .launcher, uuid: "5E0B6F2A-2D7C-4C59-9C1E-6B1A4E8D2F31")
     }
 
     static func desktop() -> StreamApp {
