@@ -263,7 +263,7 @@ final class StreamServer {
                 }
             },
             captureLost: { [weak self] in
-                await MainActor.run { self?.launcherFallback() }
+                await self?.recoverCapture()
             },
             changed: { [weak self] event in
                 Task { @MainActor in self?.handle(event) }
@@ -332,6 +332,25 @@ final class StreamServer {
     }
 
     /// The streamed game's window went away: the stream goes back to the launcher.
+    /// The captured window went away. A game going full screen (or changing mode) replaces its window: while the game
+    /// runs, follow it to the new one. A game that quit falls back to the launcher (launcher streams) or ends the stream.
+    private func recoverCapture() async -> (CaptureTarget, InputSink)? {
+        let game: Game?
+        if launcherActive { game = launcherInGame ? launcherGame : nil }
+        else if case .game(let g)? = core?.currentApp?.kind { game = g }
+        else { game = nil }
+        if let game, runner.isRunning(game) {
+            do {
+                let (t, s) = try await startGame(game, fullscreen: shared.fullscreen, faceButtons: shared.faceButtons)
+                log.info("capture follows \(game.name, privacy: .public) to its new window")
+                return (t, gameSink(s, game: game, home: launcherActive))
+            } catch {
+                log.info("\(game.name, privacy: .public) is gone: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return launcherFallback()
+    }
+
     private func launcherFallback() -> (CaptureTarget, InputSink)? {
         guard launcherActive, let w = libraryWindow() else { return nil }
         launcherInGame = false
