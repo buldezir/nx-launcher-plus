@@ -238,6 +238,10 @@ struct LibraryView: View {
                 .onChange(of: focusedID) { _, id in
                     withAnimation(.snappy(duration: 0.25)) { proxy.scrollTo(id, anchor: UnitPoint(x: 0.25, y: 0.5)) }
                 }
+                // starting a game moves it to the front (recently played first): follow it there
+                .onChange(of: games.map(\.id)) { _, _ in
+                    withAnimation(.snappy(duration: 0.35)) { proxy.scrollTo(focusedID, anchor: UnitPoint(x: 0.25, y: 0.5)) }
+                }
             }
             .frame(height: tile + 44 * s)
         }
