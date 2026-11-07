@@ -6,14 +6,13 @@ struct DefaultsSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(GameDefaults.self) private var defaults
     @Environment(GameLibrary.self) private var library
-    @State private var showAdvanced = false
 
     private var catalog: [GameSetting] { GameDefaults.catalog(library.games) }
 
     private var sections: [(String, [GameSetting])] {
         var order: [String] = []
         var bySection: [String: [GameSetting]] = [:]
-        for s in catalog where s.basic || showAdvanced || defaults.value(s.env) != nil {
+        for s in catalog {
             if bySection[s.section] == nil { order.append(s.section) }
             bySection[s.section, default: []].append(s)
         }
@@ -58,17 +57,22 @@ struct DefaultsSettings: View {
                     Text(entry.0)
                 } footer: {
                     if i == sections.count - 1 {
-                        Text("Applies to every game that has the option and no choice of its own (set in a game's Settings, marked ⟲). Shared defaults apply when games start from NX Launcher+.")
+                        Text("Applies to every game that has the option and no choice of its own (set in a game's Settings, marked ⟲). Shared defaults apply when games start from NX Launcher+. Advanced options are tuned for each game, so they are set in each game's Settings.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
             Section {
+                Toggle("Present snapshots off", isOn: $defaults.snapshotsOff)
+            } footer: {
+                Text(GameDefaults.snapshotsNote)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Section {
                 HStack {
-                    Toggle("Show advanced", isOn: $showAdvanced).toggleStyle(.checkbox)
                     Spacer()
                     Button("Reset Launch Options") { defaults.resetLaunchOptions() }
-                        .disabled(defaults.values.isEmpty)
+                        .disabled(!defaults.hasValues(in: catalog))
                 }
             }
         }

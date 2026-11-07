@@ -26,24 +26,52 @@ final class GameDefaults {
 
     func resetLaunchOptions() { values = [:] }
 
-    /// What a game's setting is when it has no saved choice of its own: the shared value if the game takes it, else the
-    /// game's tested default.
-    func inherited(_ s: GameSetting) -> String {
-        if let v = values[s.env], s.accepts(v) { return v }
-        return s.defaultValue
+    /// Only a game's basic settings (frame rate, render scale, console mode, language, display mode, rumble) are shared.
+    /// The advanced ones are tuned and tested per game (present snapshots, the encode thread, …): one value for every
+    /// game overrode those choices, and Tears of the Kingdom with Breath of the Wild's present snapshots and the encode
+    /// thread on fell from 60 to 20 fps. A shared value saved for one of them earlier is ignored.
+    static func shares(_ s: GameSetting) -> Bool { s.basic }
+
+    /// Starts games with present snapshots off even when their tested default turns them on. Profiles turn them on
+    /// after tests on an iPhone (Breath of the Wild: 60 fps there, 30 without), but on a Mac in fullscreen the frame
+    /// step then reads frames costing a fifth of a vsync as late and holds the game at 20 fps; with them off it held 60.
+    /// A game's own choice still wins, so a game that needs them can have them back in its Settings.
+    var snapshotsOff: Bool {
+        didSet { UserDefaults.standard.set(snapshotsOff, forKey: Keys.snapshotsOff) }
     }
 
-    /// The shared values a launch passes for `game` (settings without a saved choice of their own).
+    static let snapshotsEnv = "DM_PRESENT_SNAP"
+    static let snapshotsNote = "Some games come with present snapshots on, tested on an iPhone. On a Mac in fullscreen they can hold a game at 20–30 fps (Breath of the Wild), so games start with them off. A game's own Settings can turn them back on."
+
+    /// A value this launcher passes in place of the game's tested default, whatever the shared values say.
+    func fix(_ s: GameSetting) -> String? {
+        guard snapshotsOff, s.env == Self.snapshotsEnv, !s.same(s.defaultValue, "0"), s.accepts("0") else { return nil }
+        return "0"
+    }
+
+    /// What a game's setting is when it has no saved choice of its own: the shared value if the game takes it, else
+    /// this launcher's fix, else the game's tested default.
+    func inherited(_ s: GameSetting) -> String {
+        if Self.shares(s), let v = values[s.env], s.accepts(v) { return v }
+        return fix(s) ?? s.defaultValue
+    }
+
+    /// Whether any shared value is in use.
+    func hasValues(in catalog: [GameSetting]) -> Bool { catalog.contains { values[$0.env] != nil } }
+
+    /// The shared values and fixes a launch passes for `game` (settings without a saved choice of their own).
     func launchEnvironment(for game: Game) -> [String: String] {
         let store = GameSettingsStore(game: game)
         var env: [String: String] = [:]
         for s in GameSetting.load(for: game) where store.savedValue(for: s.env) == nil {
-            if let v = values[s.env], s.accepts(v) { env[s.env] = v }
+            if Self.shares(s), let v = values[s.env], s.accepts(v) { env[s.env] = v }
+            else if let v = fix(s) { env[s.env] = v }
         }
         return env
     }
 
-    /// Every setting the library's games offer, once per variable, in first-seen order; a choice lists every game's options.
+    /// Every shared setting the library's games offer, once per variable, in first-seen order; a choice lists every
+    /// game's options.
     static func catalog(_ games: [Game]) -> [GameSetting] {
         var order: [String] = []
         var merged: [String: GameSetting] = [:]
@@ -53,7 +81,7 @@ final class GameDefaults {
                 else { order.append(s.env); merged[s.env] = s }
             }
         }
-        return order.compactMap { merged[$0] }
+        return order.compactMap { merged[$0] }.filter(shares)
     }
 
     // MARK: Cloud saves
@@ -88,6 +116,7 @@ final class GameDefaults {
     init(games: @escaping () -> [Game] = { [] }) {
         let d = UserDefaults.standard
         values = (d.dictionary(forKey: Keys.launch) as? [String: String]) ?? [:]
+        snapshotsOff = d.object(forKey: Keys.snapshotsOff) as? Bool ?? true
         cloudEnabled = d.bool(forKey: Keys.cloudEnabled)
         // empty until cloud saves are first turned on: looking into iCloud Drive asks the player for access
         cloudFolder = d.string(forKey: Keys.cloudFolder) ?? ""
@@ -216,6 +245,7 @@ final class GameDefaults {
 
     private enum Keys {
         static let launch = "defaults.launch"
+        static let snapshotsOff = "defaults.snapshotsOff"
         static let cloudEnabled = "cloudSaves.enabled"
         static let cloudFolder = "cloudSaves.folder"
         static let cloudOverrides = "cloudSaves.games"

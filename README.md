@@ -19,10 +19,15 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
    Y returns a setting to the default, B closes. They are stored where `nxnative` reads them (`org.nxnative.<titleid>`
    defaults).
    Right-click a tile for more: open saves, open log, show in Finder.
-   - **Settings → Defaults** sets launch options for every game (e.g. Fullscreen, MetalFX, language). A game's own
-     choice wins: in its Settings sheet a game-specific value is marked ⟲ (click to go back to the default). Shared
-     values reach a game through the launch environment, so they apply when the game starts from NX Launcher+, and only
-     for values that game's launcher.json offers.
+   - **Settings → Defaults** sets the basic launch options for every game (frame rate, render scale, console mode,
+     language, display mode, rumble). A game's own choice wins: in its Settings sheet a game-specific value is marked ⟲
+     (click to go back to the default). Shared values reach a game through the launch environment, so they apply when
+     the game starts from NX Launcher+, and only for values that game's launcher.json offers. Advanced options (present
+     snapshots, encode thread, frame hold, …) are tuned per game and set only in each game's Settings: shared, they
+     overrode those choices (Tears of the Kingdom with present snapshots and the encode thread on ran at 20 fps).
+   - **Present snapshots off** (Settings → Defaults, on by default): games whose tested default turns present snapshots
+     on (profiles tested on an iPhone, e.g. Breath of the Wild) start with them off. On a Mac in fullscreen they made the
+     engine's frame step read cheap frames as late and hold the game at 20 fps. A game's own Settings can turn them on.
    - **Cloud saves** use nxnative's own save sync: each game's save goes to `<folder>/<TitleID>/save.dmsync` in iCloud
      Drive after it saves, and the newest copy comes back when the game starts. That is the same file the NX2Apple iPhone
      app syncs, so pointing it at the iPhone app's folder shares saves between them. Turn it on for all games in

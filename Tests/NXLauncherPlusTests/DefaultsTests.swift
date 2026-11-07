@@ -24,7 +24,8 @@ private func makeGame(id: String, settings: [[String: Any]]) throws -> Game {
 private let fullscreen: [String: Any] = ["env": "DM_FULLSCREEN", "kind": "choice", "default": "0", "level": "basic",
                                          "options": [["0", "Window"], ["1", "Fullscreen"]]]
 private let hud: [String: Any] = ["env": "DM_METAL_HUD", "kind": "toggle", "default": "0", "on": "1", "off": "0"]
-private let gain: [String: Any] = ["env": "DM_RUMBLE_GAIN", "kind": "range", "default": "1.0", "min": 0.0, "max": 3.0, "step": 0.1]
+private let gain: [String: Any] = ["env": "DM_RUMBLE_GAIN", "kind": "range", "default": "1.0", "level": "basic",
+                                   "min": 0.0, "max": 3.0, "step": 0.1]
 
 @Test func settingAcceptsOnlyWhatTheGameOffers() throws {
     let f = try #require(GameSetting(json: fullscreen)), g = try #require(GameSetting(json: gain))
@@ -35,12 +36,13 @@ private let gain: [String: Any] = ["env": "DM_RUMBLE_GAIN", "kind": "range", "de
 
 @MainActor
 @Test func catalogMergesChoiceOptions() throws {
-    var lang: [String: Any] = ["env": "DM_LANG", "kind": "choice", "default": "en-US", "options": [["en-US", "English"]]]
+    var lang: [String: Any] = ["env": "DM_LANG", "kind": "choice", "default": "en-US", "level": "basic",
+                               "options": [["en-US", "English"]]]
     let a = try makeGame(id: "0100000000000001", settings: [lang, hud])
     lang["options"] = [["en-US", "English"], ["ja", "Japanese"]]
     let b = try makeGame(id: "0100000000000002", settings: [lang])
     let catalog = GameDefaults.catalog([a, b])
-    #expect(catalog.map(\.env) == ["DM_LANG", "DM_METAL_HUD"])
+    #expect(catalog.map(\.env) == ["DM_LANG"])          // advanced options are not shared
     guard case .choice(let options) = catalog[0].kind else { Issue.record("not a choice"); return }
     #expect(options.map(\.value) == ["en-US", "ja"])
 }
@@ -52,16 +54,19 @@ private let gain: [String: Any] = ["env": "DM_RUMBLE_GAIN", "kind": "range", "de
     defaults.resetLaunchOptions()
     defer { defaults.resetLaunchOptions(); UserDefaults.standard.removePersistentDomain(forName: game.bundleID) }
     defaults.set("1", for: "DM_FULLSCREEN")
-    defaults.set("1", for: "DM_METAL_HUD")
+    defaults.set("1", for: "DM_METAL_HUD")            // advanced: tuned per game, never shared
     defaults.set("9", for: "DM_RUMBLE_GAIN")          // out of this game's range: not passed
-    #expect(defaults.launchEnvironment(for: game) == ["DM_FULLSCREEN": "1", "DM_METAL_HUD": "1"])
+    #expect(defaults.launchEnvironment(for: game) == ["DM_FULLSCREEN": "1"])
+    #expect(defaults.inherited(try #require(GameSetting(json: hud))) == "0")
+    defaults.set("2.5", for: "DM_RUMBLE_GAIN")
+    #expect(defaults.launchEnvironment(for: game) == ["DM_FULLSCREEN": "1", "DM_RUMBLE_GAIN": "2.5"])
 
     // the game's own choice equal to its tested default still wins over the shared value
     let store = GameSettingsStore(game: game)
     let f = try #require(GameSetting(json: fullscreen))
     store.set("0", for: f, inherited: defaults.inherited(f))
     #expect(store.savedValue(for: "DM_FULLSCREEN") == "0")
-    #expect(defaults.launchEnvironment(for: game) == ["DM_METAL_HUD": "1"])
+    #expect(defaults.launchEnvironment(for: game) == ["DM_RUMBLE_GAIN": "2.5"])
     // choosing the inherited value again goes back to following the defaults
     store.set("1", for: f, inherited: defaults.inherited(f))
     #expect(store.savedValue(for: "DM_FULLSCREEN") == nil)
@@ -113,4 +118,35 @@ func downloaderFetchesCloudOnlySaves() async throws {
         .filter { FileManager.default.fileExists(atPath: $0.path) }
     for _ in 0..<120 where saves.contains(where: CloudSaveDownloader.isInCloudOnly) { try await Task.sleep(for: .milliseconds(500)) }
     #expect(!saves.contains(where: CloudSaveDownloader.isInCloudOnly))
+}
+
+@MainActor
+@Test func presentSnapshotsStartOffUnlessTheGameChoosesThem() throws {
+    let snapOn: [String: Any] = ["env": "DM_PRESENT_SNAP", "kind": "toggle", "default": "1", "on": "1", "off": "0"]
+    let snapOff: [String: Any] = ["env": "DM_PRESENT_SNAP", "kind": "toggle", "default": "0", "on": "1", "off": "0"]
+    let on = try makeGame(id: "0100000000000005", settings: [snapOn])
+    let off = try makeGame(id: "0100000000000006", settings: [snapOff])
+    let defaults = GameDefaults()
+    let saved = defaults.snapshotsOff
+    defaults.resetLaunchOptions()
+    defer {
+        defaults.snapshotsOff = saved; defaults.resetLaunchOptions()
+        for g in [on, off] { UserDefaults.standard.removePersistentDomain(forName: g.bundleID) }
+    }
+    defaults.snapshotsOff = true
+    defaults.set("1", for: "DM_PRESENT_SNAP")                 // a shared value from before: ignored
+    #expect(defaults.launchEnvironment(for: on) == ["DM_PRESENT_SNAP": "0"])
+    #expect(defaults.launchEnvironment(for: off).isEmpty)     // already off: nothing to pass
+    let s = try #require(GameSetting(json: snapOn))
+    #expect(defaults.inherited(s) == "0")
+
+    // the game's own choice wins
+    let store = GameSettingsStore(game: on)
+    store.set("1", for: s, inherited: defaults.inherited(s))
+    #expect(defaults.launchEnvironment(for: on).isEmpty)
+    store.clear(s)
+
+    defaults.snapshotsOff = false
+    #expect(defaults.launchEnvironment(for: on).isEmpty)
+    #expect(defaults.inherited(s) == "1")
 }

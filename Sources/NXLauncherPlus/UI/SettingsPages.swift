@@ -139,7 +139,6 @@ enum SettingRows {
 final class AppSettingsPage: BigSettingsPage {
     private let model: AppModel
     private let openSettingsWindow: () -> Void
-    private var showAdvanced = false
 
     init(model: AppModel, openSettingsWindow: @escaping () -> Void) {
         self.model = model
@@ -201,7 +200,7 @@ final class AppSettingsPage: BigSettingsPage {
         let section = "Game Defaults"
         let defaults = model.defaults
         let catalog = GameDefaults.catalog(model.library.games)
-        var r = catalog.filter { $0.basic || showAdvanced || defaults.value($0.env) != nil }.map { s in
+        var r = catalog.map { s in
             var row = SettingRows.row(s, id: "default." + s.env, section: section, value: defaults.value(s.env), allowGameDefault: true) {
                 defaults.set($0, for: s.env)
             }
@@ -210,12 +209,9 @@ final class AppSettingsPage: BigSettingsPage {
             if row.detail.isEmpty { row.detail = "For every game without a choice of its own." }
             return row
         }
-        if catalog.contains(where: { !$0.basic }) {
-            r.append(BigSettingsModel.toggle("defaultsAdvanced", section: section, title: "Advanced options", on: showAdvanced) { [unowned self] in
-                showAdvanced = $0
-            })
-        }
-        if !defaults.values.isEmpty {
+        r.append(BigSettingsModel.toggle("snapshotsOff", section: section, title: "Present snapshots off",
+                                         detail: GameDefaults.snapshotsNote, on: defaults.snapshotsOff) { defaults.snapshotsOff = $0 })
+        if defaults.hasValues(in: catalog) {
             r.append(BigRow(id: "defaultsReset", section: section, title: "Reset game defaults",
                             detail: "Every game uses its own tested defaults again.", action: { defaults.resetLaunchOptions() }))
         }
