@@ -441,6 +441,7 @@ private struct Backdrop: View {
             // keep text legible: darker on the left and at the bottom
             LinearGradient(colors: [.black.opacity(0.85), .black.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
             LinearGradient(colors: [.clear, .black.opacity(0.4), .black.opacity(0.9)], startPoint: .center, endPoint: .bottom)
+            LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.16))
         }
         .frame(width: size.width, height: size.height)
         .clipped()
@@ -536,9 +537,10 @@ private struct TopBar: View {
             Button { streamOpen.toggle() } label: {
                 Label(streamText, systemImage: streamSymbol)
                     .font(.system(size: 15 * scale, weight: .semibold))
-                    .foregroundStyle(server.isStreaming ? .green : server.enabled ? .white : .white.opacity(0.6))
+                    .foregroundStyle(server.isStreaming ? Color(red: 0.4, green: 0.95, blue: 0.5) : server.enabled ? .white : .white.opacity(0.7))
                     .padding(.horizontal, 12 * scale).padding(.vertical, 7 * scale)
-                    .background(.white.opacity(0.12), in: Capsule())
+                    .background(Color.black.opacity(0.6), in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .help("LAN streaming (Moonlight / Nightjar)")
@@ -557,8 +559,10 @@ private struct TopBar: View {
                             Image(systemName: item.symbol).font(.system(size: 17 * scale)).padding(7 * scale)
                         }
                     }
-                    .foregroundStyle(focused ? Color.black : item.destructive ? Color(red: 1, green: 0.45, blue: 0.42) : .white.opacity(0.85))
-                    .background(Capsule().fill(focused ? Color.white : item.destructive ? Color.red.opacity(0.2) : .white.opacity(0.12)))
+                    .foregroundStyle(focused ? Color.black : .white)
+                    .background(Capsule().fill(focused ? Color.white
+                                               : item.destructive ? Color(red: 0.86, green: 0.18, blue: 0.16) : Color.black.opacity(0.6)))
+                    .overlay(Capsule().strokeBorder(.white.opacity(focused ? 0 : 0.18), lineWidth: 1))
                     .shadow(color: focused ? .white.opacity(0.45) : .clear, radius: 12 * scale)
                     .scaleEffect(focused ? 1.08 : 1)
                 }
