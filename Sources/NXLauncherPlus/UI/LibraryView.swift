@@ -21,6 +21,7 @@ struct LibraryView: View {
     @FocusState private var keyboardFocus: Bool
     @AppStorage("ui.startFullScreen") private var startFullScreen = false
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettingsWindow
     @Environment(StreamServer.self) private var server
 
     private var games: [Game] { history.ordered(library.games) }
@@ -32,7 +33,7 @@ struct LibraryView: View {
             ZStack {
                 Backdrop(game: focused, size: geo.size)
                 VStack(alignment: .leading, spacing: 0) {
-                    TopBar(scale: s)
+                    TopBar(scale: s) { openAppSettings() }
                     if games.isEmpty {
                         emptyState(s)
                     } else if let game = focused {
@@ -48,7 +49,7 @@ struct LibraryView: View {
                     BigSettingsOverlay(model: settingsModel, scale: s)
                 }
             }
-            .animation(.easeOut(duration: 0.18), value: settingsModel?.game.id)
+            .animation(.easeOut(duration: 0.18), value: settingsModel == nil)
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .ignoresSafeArea()
@@ -70,6 +71,9 @@ struct LibraryView: View {
             if focused == nil || !games.contains(where: { $0.id == focusedID }) { focusedID = games.first?.id }
         }
         .navigationTitle("NX Launcher+")
+        .onReceive(NotificationCenter.default.publisher(for: .showBigSettings)) { _ in
+            if settingsModel == nil { openAppSettings() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { n in
             if (n.object as? NSWindow) == LibraryWindow.find() { isFullScreen = true }
         }
@@ -227,11 +231,12 @@ struct LibraryView: View {
             list.append(.init(action: .back, key: "esc", title: "Back"))
         } else {
             list.append(.init(action: .confirm, key: "return", title: running ? "Resume" : "Play"))
-            list.append(.init(action: .secondary, key: "⌘I", title: "Settings"))
+            list.append(.init(action: .secondary, key: "⌘I", title: "Game Settings"))
             if running { list.append(.init(action: .tertiary, key: "⌘⌫", title: "Quit Game")) }
         }
+        list.append(.init(action: .menu, key: "⌘,", title: "Settings"))
         if !server.launcherStreaming {   // the client is full screen already; the Mac window follows its shape
-            list.append(.init(action: .menu, key: "⌃⌘F", title: isFullScreen ? "Exit Full Screen" : "Full Screen"))
+            list.append(.init(action: .view, key: "⌃⌘F", title: isFullScreen ? "Exit Full Screen" : "Full Screen"))
         }
         return list
     }
@@ -258,7 +263,8 @@ struct LibraryView: View {
         case (.actions, .confirm):
             let list = actions(for: game)
             if list.indices.contains(actionIndex) { list[actionIndex].run() }
-        case (_, .menu): if !server.launcherStreaming { toggleFullScreen() }
+        case (_, .menu): openAppSettings()
+        case (_, .view): if !server.launcherStreaming { toggleFullScreen() }
         default: break
         }
     }
@@ -280,7 +286,7 @@ struct LibraryView: View {
         default:
             // ⌃⌘F: macOS 26 moved the menu's Enter Full Screen to fn-F, so the familiar shortcut is handled here
             if cmd, press.modifiers.contains(.control), press.key.character == "f" || press.characters == "\u{06}" {
-                handle(.menu); return .handled
+                handle(.view); return .handled
             }
             if cmd, press.characters == "i" { handle(.secondary); return .handled }
             // type a letter to jump to the next game starting with it
@@ -311,7 +317,17 @@ struct LibraryView: View {
     private func play(_ game: Game) { model.play(game) }
 
     private func openSettings(_ game: Game) {
-        let m = BigSettingsModel(game: game, defaults: defaults)
+        present(BigSettingsModel(page: GameSettingsPage(game: game, defaults: defaults)))
+    }
+
+    /// NX Launcher+'s settings on the big screen (Menu/Start, the gear, ⌘, while the library is in front).
+    private func openAppSettings() {
+        present(BigSettingsModel(page: AppSettingsPage(model: model, openSettingsWindow: { [openSettingsWindow] in
+            openSettingsWindow()
+        })))
+    }
+
+    private func present(_ m: BigSettingsModel) {
         m.onClose = { withAnimation(.easeOut(duration: 0.18)) { settingsModel = nil }; keyboardFocus = true }
         withAnimation(.easeOut(duration: 0.18)) { settingsModel = m }
         keyboardFocus = true
@@ -433,6 +449,7 @@ private struct HeroButton: View {
 
 private struct TopBar: View {
     let scale: CGFloat
+    let onSettings: () -> Void
     @Environment(StreamServer.self) private var server
     @State private var streamOpen = false
 
@@ -452,7 +469,7 @@ private struct TopBar: View {
             .popover(isPresented: $streamOpen, arrowEdge: .bottom) {
                 StreamPanel().environment(server).frame(width: 300).padding(14)
             }
-            SettingsLink {
+            Button(action: onSettings) {
                 Image(systemName: "gearshape.fill").font(.system(size: 17 * scale)).foregroundStyle(.white.opacity(0.8))
                     .padding(7 * scale).background(.white.opacity(0.12), in: Circle())
             }
@@ -476,6 +493,29 @@ private struct TopBar: View {
     private var streamSymbol: String {
         server.isStreaming ? "dot.radiowaves.left.and.right"
             : server.enabled ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash"
+    }
+}
+
+extension Notification.Name {
+    /// ⌘, while the library is in front: its big-screen settings instead of the Settings window.
+    static let showBigSettings = Notification.Name("nxl.showBigSettings")
+}
+
+/// ⌘,: the big-screen settings when the library window is in front, else the regular Settings window.
+struct SettingsCommand: View {
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button("Settings…") {
+            if let w = LibraryWindow.find(), NSApp.keyWindow === w {
+                NotificationCenter.default.post(name: .showBigSettings, object: nil)
+            } else {
+                openSettings()
+            }
+        }
+        .keyboardShortcut(",")
+        Button("Settings Window…") { openSettings() }
+            .keyboardShortcut(",", modifiers: [.command, .option])
     }
 }
 

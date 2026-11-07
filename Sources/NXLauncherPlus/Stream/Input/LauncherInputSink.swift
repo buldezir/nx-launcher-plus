@@ -19,6 +19,7 @@ final class LauncherInputSink: InputSink, @unchecked Sendable {
         (MLButton.left | stickLeft, .left), (MLButton.right | stickRight, .right),
         (MLButton.a, .confirm), (MLButton.b, .back), (MLButton.x, .secondary), (MLButton.y, .tertiary),
         (MLButton.lb, .previousPage), (MLButton.rb, .nextPage),
+        (MLButton.play, .menu), (MLButton.back, .view),
     ]
 
     init(deliver: @escaping @Sendable (Action, Bool) -> Void) { self.deliver = deliver }
@@ -95,34 +96,73 @@ final class LauncherInputSink: InputSink, @unchecked Sendable {
     }
 }
 
-/// A game started from the streamed launcher: input goes to the game, except the Home/Guide button (or Back+Start
-/// together), which brings the launcher back while the game keeps running.
-final class LauncherGameSink: InputSink, @unchecked Sendable {
+/// A streamed game's input: everything goes to the game, except
+/// - the exit combo (controller combo held for a second, or the keyboard shortcut), which quits the game, and
+/// - in a launcher stream, Home/Guide, which brings the launcher back while the game keeps running.
+final class GameStreamSink: InputSink, @unchecked Sendable {
     private let inner: InputSink
-    private let onHome: @Sendable () -> Void
+    private let exit: ExitComboSnapshot
+    private let onExit: @Sendable () -> Void
+    private let onHome: (@Sendable () -> Void)?
     private let lock = NSLock()
-    private var fired = false
+    private var homeHeld = false
+    private var comboSince: UInt64?      // hold token: the time the combo went down
+    private var exited = false
 
-    init(inner: InputSink, onHome: @escaping @Sendable () -> Void) {
+    init(inner: InputSink, exit: ExitComboSnapshot, onExit: @escaping @Sendable () -> Void, onHome: (@Sendable () -> Void)? = nil) {
         self.inner = inner
-        self.onHome = onHome
+        self.exit = exit
+        self.onExit = onExit
+        // Home/Guide returns to the launcher, unless it is the exit combo itself
+        self.onHome = exit.controller == .home ? nil : onHome
     }
 
     func handle(_ input: RemoteInput) {
-        guard case .gamepad(var s) = input else { inner.handle(input); return }
-        let combo = s.buttons & MLButton.special != 0 || s.buttons & (MLButton.back | MLButton.play) == (MLButton.back | MLButton.play)
-        let fire = lock.withLock { () -> Bool in
-            defer { fired = combo }
-            return combo && !fired
+        switch input {
+        case .gamepad(var s):
+            if let onHome {
+                let down = s.buttons & MLButton.special != 0
+                let fire = lock.withLock { () -> Bool in defer { homeHeld = down }; return down && !homeHeld }
+                if fire { inner.reset(); onHome(); return }
+                s.buttons &= ~MLButton.special
+            }
+            watchCombo(s.buttons)
+            inner.handle(.gamepad(s))
+        case .key(let vk, let down, let mods):
+            if down, let k = exit.keyboard.moonlight, vk == k.vk, mods & 0x0F == k.modifiers {
+                fireExit()
+                return
+            }
+            inner.handle(input)
+        default:
+            inner.handle(input)
         }
-        if fire {
-            inner.reset()
-            onHome()
-            return
-        }
-        s.buttons &= ~MLButton.special
-        inner.handle(.gamepad(s))
     }
 
     func reset() { inner.reset() }
+
+    /// Clients send a pad's state when it changes, so a held combo is timed here, not by the next packet.
+    private func watchCombo(_ buttons: UInt32) {
+        let mask = exit.controller.moonlightMask
+        let held = mask != 0 && buttons & mask == mask
+        let token = lock.withLock { () -> UInt64? in
+            if !held { comboSince = nil; return nil }
+            if comboSince != nil { return nil }
+            let now = DispatchTime.now().uptimeNanoseconds
+            comboSince = now
+            return now
+        }
+        guard let token else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + ControllerExitCombo.holdSeconds) { [weak self] in
+            guard let self, self.lock.withLock({ self.comboSince == token }) else { return }
+            self.fireExit()
+        }
+    }
+
+    private func fireExit() {
+        let first = lock.withLock { () -> Bool in defer { exited = true }; return !exited }
+        guard first else { return }
+        inner.reset()
+        onExit()
+    }
 }

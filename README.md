@@ -5,10 +5,16 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
 1. **Launcher** for games built with [NX2Apple](https://github.com/LNPANDY/NX2Apple) for “This Mac”: a big-screen home
    for every `<TitleID>.app` in your library folder (default `~/NX2Apple`). The selected game's art fills the screen,
    with its title, details (genre, last played, playtime, cloud saves) and actions above a shelf of large tiles, most
-   recently played first. Use it from the couch with a controller: D-pad or stick to move, A to play, X for settings,
-   Y to quit a running game, ↑ to the action buttons, B to go back, LB/RB to page, Menu for full screen. With a keyboard:
-   arrows, Return, Esc, ⌘I settings, ⌘⌫ quit game, or type a letter to jump. Hints at the bottom show the connected
-   controller's buttons. Settings → General can open it in full screen. **Settings** (X) opens the game's own launch
+   recently played first. Use it from the couch with a controller: D-pad or stick to move, A to play, X for the
+   game's settings, Y to quit a running game, ↑ to the action buttons, B to go back, LB/RB to page, Menu (Start) for
+   NX Launcher+'s settings, View (Back) for full screen. With a keyboard: arrows, Return, Esc, ⌘I game settings, ⌘,
+   settings, ⌃⌘F full screen, ⌘⌫ quit game, or type a letter to jump. Hints at the bottom show the connected
+   controller's buttons and can be clicked. The app's settings (library, exit combos, cloud saves, game defaults,
+   streaming) are a controller-driven page too; ⌥⌘, opens the regular Settings window.
+   - **Exit game**: hold Back+Start for a second on a controller, or press ⌥⎋, to quit the game in front and return to
+     the library. Both are configurable (L+R+Back+Start, Home/Guide; ⇧⌘⎋, ⌃⌥Q; or off). Local controllers are watched
+     in the background (the game still gets every input); the shortcut is a system hot key held only while a game
+     runs, so it needs no extra permission. They also work from a streaming client's controller and keyboard. **Settings** (X) opens the game's own launch
    options from its `dm/launcher.json` as a full-screen list made for a controller: ↑↓ pick, ←→ change, A cycles,
    Y returns a setting to the default, B closes. They are stored where `nxnative` reads them (`org.nxnative.<titleid>`
    defaults).
@@ -56,9 +62,10 @@ signs ad-hoc instead; macOS then asks for the permissions again after every rebu
 2. In Moonlight or Nightjar, the Mac appears automatically (mDNS `_nvstream._tcp`). You can also add its IP address.
 3. Select it. The Mac shows a **Pair Device** panel; enter the PIN the client displays.
 4. Pick **NX Launcher+** to get the big-screen library on the client and drive it with the client's controller (or
-   arrows/Return/Esc): starting a game switches the same stream to the game, without reconnecting. Press Home/Guide,
-   or Back+Start together, to return to the library while the game keeps running; when the game quits, the stream
-   returns to the library by itself. Quitting the NX Launcher+ app from the client leaves a running game running.
+   arrows/Return/Esc): starting a game switches the same stream to the game, without reconnecting. Press Home/Guide
+   to return to the library while the game keeps running, or the exit combo to quit the game; when the game quits,
+   the stream returns to the library by itself. Quitting the NX Launcher+ app from the client (Nightjar's close, Moonlight's
+   Quit) also quits the game started from it.
 5. Or pick a game directly. The launcher starts it fullscreen (configurable) and streams that game's window and audio.
    - Quitting the game from the client (`/cancel`) quits the game on the Mac.
    - Disconnecting leaves the game running, so you can resume.

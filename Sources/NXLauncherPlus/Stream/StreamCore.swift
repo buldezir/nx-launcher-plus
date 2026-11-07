@@ -146,6 +146,7 @@ final class StreamCore: @unchecked Sendable {
     /// /cancel: end the stream and quit the app.
     func cancelApp() async {
         guard let app = currentApp else { return }
+        log.info("client quit \(app.title, privacy: .public)")
         endStream(terminate: true)
         lock.withLock { sink?.reset(); _currentApp = nil; sink = nil; target = nil }
         await hooks.quitApp(app)

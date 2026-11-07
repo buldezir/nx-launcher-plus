@@ -50,20 +50,35 @@ private final class Capture: InputSink, @unchecked Sendable {
     func reset() { lock.withLock { resets += 1 } }
 }
 
-@Test func homeButtonLeavesTheGame() {
+@Test func streamedGameHomeAndExitCombo() async throws {
     let inner = Capture()
-    let homes = Recorder()
-    let sink = LauncherGameSink(inner: inner) { homes.add(.menu, true) }
+    let homes = Recorder(), exits = Recorder()
+    let sink = GameStreamSink(inner: inner, exit: ExitComboSnapshot(controller: .backStart, keyboard: .optionEscape),
+                              onExit: { exits.add(.back, true) }, onHome: { homes.add(.menu, true) })
     sink.handle(pad(MLButton.a))
-    sink.handle(pad(MLButton.special))                      // Guide: back to the launcher, not sent to the game
+    sink.handle(pad(MLButton.special))                      // Home: back to the launcher, not sent to the game
     sink.handle(pad(MLButton.special))                      // still held: once
     sink.handle(pad())
-    sink.handle(pad(MLButton.back | MLButton.play))         // Back+Start works too
-    sink.handle(pad(MLButton.back))                         // Back alone reaches the game
-    #expect(homes.list.count == 2)
-    #expect(inner.resets == 2)
+    #expect(homes.list.count == 1)
+
+    sink.handle(pad(MLButton.back | MLButton.play))         // the exit combo, let go too early
+    try await Task.sleep(for: .milliseconds(400))
+    sink.handle(pad())
+    try await Task.sleep(for: .milliseconds(900))
+    #expect(exits.list.isEmpty)
+    sink.handle(pad(MLButton.back | MLButton.play))         // held for a second: quits
+    try await Task.sleep(for: .milliseconds(1300))
+    #expect(exits.list.count == 1)
     let sent = inner.inputs.compactMap { if case .gamepad(let s) = $0 { return s.buttons }; return nil }
-    #expect(sent == [MLButton.a, 0, 0, MLButton.back])   // a held Guide sends the game a neutral pad
+    #expect(sent.first == MLButton.a && !sent.contains { $0 & MLButton.special != 0 })
+
+    // keyboard: plain Escape reaches the game, Option-Escape quits it
+    let kInner = Capture(), kExits = Recorder()
+    let keys = GameStreamSink(inner: kInner, exit: ExitComboSnapshot(controller: .off, keyboard: .optionEscape),
+                              onExit: { kExits.add(.back, true) })
+    keys.handle(.key(vk: 0x1B, down: true, modifiers: 0))
+    keys.handle(.key(vk: 0x1B, down: true, modifiers: 0x04))
+    #expect(kInner.inputs.count == 1 && kExits.list.count == 1)
 }
 
 @MainActor
@@ -89,23 +104,42 @@ private final class Capture: InputSink, @unchecked Sendable {
     defer { UserDefaults.standard.removePersistentDomain(forName: bundleID) }
 
     let defaults = GameDefaults()
-    let m = BigSettingsModel(game: game, defaults: defaults)
+    let m = BigSettingsModel(page: GameSettingsPage(game: game, defaults: defaults))
+    func value(_ id: String) -> String? { m.rows.first { $0.id == id }?.value }
     #expect(m.rows.map(\.id) == ["cloud", "DM_FULLSCREEN", "DM_RUMBLE_GAIN", "advanced"])
     m.handle(.down)                     // Display mode
     m.handle(.right)
-    #expect(m.valueText(m.rows[1]) == "Fullscreen")
+    #expect(value("DM_FULLSCREEN") == "Fullscreen")
     m.handle(.right)                    // already last: stays
-    #expect(m.current(try #require(GameSetting(json: settings[0]))) == "1")
+    #expect(value("DM_FULLSCREEN") == "Fullscreen")
     m.handle(.down)                     // rumble gain 1.0 → 1.1 → 1.2 (max)
     m.handle(.right); m.handle(.right); m.handle(.right)
-    #expect(m.valueText(m.rows[2]) == "1.2")
+    #expect(value("DM_RUMBLE_GAIN") == "1.2")
     #expect(m.rows.last?.id == "useDefaults")
     m.handle(.tertiary)                 // Y: this row back to its default
-    #expect(m.valueText(m.rows[2]) == "1.0")
+    #expect(value("DM_RUMBLE_GAIN") == "1.0")
     m.handle(.down); m.handle(.confirm) // show advanced: the HUD row appears, focus stays on "Advanced settings"
     #expect(m.rows.map(\.id).contains("DM_METAL_HUD"))
     #expect(m.focusedRow?.id == "advanced")
-    m.focus = m.rows.count - 1          // "Use defaults for every setting"
+    m.focusID = "useDefaults"           // "Use defaults for every setting"
     m.handle(.confirm)
     #expect(UserDefaults(suiteName: bundleID)?.object(forKey: "launcher.DM_FULLSCREEN") == nil)
+    #expect(!m.rows.contains { $0.id == "useDefaults" })
+}
+
+@MainActor
+@Test func sharedDefaultRowsStartAtGameDefault() throws {
+    let s = try #require(GameSetting(json: ["env": "DM_FULLSCREEN", "kind": "choice", "default": "0",
+                                            "options": [["0", "Window"], ["1", "Fullscreen"]]]))
+    var got: [String?] = []
+    let row = SettingRows.row(s, id: "x", section: "", value: nil, allowGameDefault: true) { got.append($0) }
+    #expect(row.value == "Game default")
+    row.step?(1, false)
+    row.step?(-1, false)                // already first: nothing
+    #expect(got == ["0"])
+    let r = try #require(GameSetting(json: ["env": "DM_RUMBLE_GAIN", "kind": "range", "default": "1.0", "min": 0.0, "max": 3.0, "step": 0.5]))
+    var gain: [String?] = []
+    SettingRows.row(r, id: "y", section: "", value: nil, allowGameDefault: true) { gain.append($0) }.step?(1, false)
+    SettingRows.row(r, id: "y", section: "", value: "0.0", allowGameDefault: true) { gain.append($0) }.step?(-1, false)
+    #expect(gain == ["1.0", nil])       // from "Game default" to the game's default; below the minimum back to "Game default"
 }

@@ -1,13 +1,15 @@
+import AppKit
 import Foundation
 import GameController
 import Observation
 
 /// Turns local game controllers into menu actions for the home screen: D-pad and left stick move (with key-repeat),
-/// face buttons act. GameController only delivers input while this app is frontmost, so a running game keeps its pads.
+/// face buttons act, only while this app is in front. Controllers are also watched in the background for the exit
+/// combo (held for a second) that quits the game being played; the game still gets every input.
 @Observable
 @MainActor
 final class GamepadNavigator {
-    enum Action { case left, right, up, down, confirm, back, secondary, tertiary, previousPage, nextPage, menu }
+    enum Action { case left, right, up, down, confirm, back, secondary, tertiary, previousPage, nextPage, menu, view }
 
     enum Style { case none, xbox, playStation, nintendo, generic }
 
@@ -25,6 +27,10 @@ final class GamepadNavigator {
     /// The streaming client's controller while the stream shows the launcher: its glyphs win over local pads.
     var remoteKind: ControllerInfo.Kind?
     @ObservationIgnored var onAction: ((Action) -> Void)?
+    /// The combo that quits the game in front, and what to do when it was held long enough.
+    @ObservationIgnored var exitCombo: ControllerExitCombo = .backStart
+    @ObservationIgnored var onExitCombo: (() -> Void)?
+    @ObservationIgnored private var comboTimer: Timer?
 
     @ObservationIgnored private var repeatTimer: Timer?
     @ObservationIgnored private var heldDirection: Action?
@@ -32,6 +38,7 @@ final class GamepadNavigator {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     init() {
+        GCController.shouldMonitorBackgroundEvents = true
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { [weak self] n in
             MainActor.assumeIsolated { if let c = n.object as? GCController { self?.attach(c) }; self?.refreshStyle() }
@@ -61,6 +68,7 @@ final class GamepadNavigator {
         case .secondary: pad.buttonX
         case .tertiary: pad.buttonY
         case .menu: pad.buttonMenu
+        case .view: pad.buttonOptions
         case .previousPage: pad.leftShoulder
         case .nextPage: pad.rightShoulder
         default: nil
@@ -84,6 +92,10 @@ final class GamepadNavigator {
         case (.nintendo, .previousPage): "l.rectangle.roundedbottom"
         case (.nintendo, .nextPage): "r.rectangle.roundedbottom"
         case (.nintendo, .menu): "plus.circle"
+        case (.nintendo, .view): "minus.circle"
+        case (.playStation, .menu): "line.3.horizontal.circle"
+        case (.playStation, .view): "square.and.arrow.up.circle"
+        case (_, .view): "rectangle.on.rectangle.circle"
         case (_, .confirm): "a.circle"
         case (_, .back): "b.circle"
         case (_, .secondary): "x.circle"
@@ -113,24 +125,46 @@ final class GamepadNavigator {
         bind(pad.buttonX, .secondary)
         bind(pad.buttonY, .tertiary)
         bind(pad.buttonMenu, .menu)
+        if let options = pad.buttonOptions { bind(options, .view) }
         bind(pad.leftShoulder, .previousPage)
         bind(pad.rightShoulder, .nextPage)
         bindDirection(pad.dpad.left, .left); bindDirection(pad.dpad.right, .right)
         bindDirection(pad.dpad.up, .up); bindDirection(pad.dpad.down, .down)
         pad.leftThumbstick.valueChangedHandler = { [weak self] _, x, y in
-            MainActor.assumeIsolated { self?.stick(x: x, y: y) }
+            MainActor.assumeIsolated { if NSApp.isActive { self?.stick(x: x, y: y) } }
+        }
+        pad.valueChangedHandler = { [weak self] gamepad, _ in
+            MainActor.assumeIsolated { self?.checkExitCombo(gamepad) }
+        }
+    }
+
+    /// Fires `onExitCombo` once the combo has been held for `ControllerExitCombo.holdSeconds`.
+    private func checkExitCombo(_ p: GCExtendedGamepad) {
+        let backStart = (p.buttonOptions?.isPressed ?? false) && p.buttonMenu.isPressed
+        let held = switch exitCombo {
+        case .off: false
+        case .backStart: backStart
+        case .shouldersBackStart: backStart && p.leftShoulder.isPressed && p.rightShoulder.isPressed
+        case .home: p.buttonHome?.isPressed ?? false
+        }
+        if !held { comboTimer?.invalidate(); comboTimer = nil; return }
+        guard comboTimer == nil else { return }
+        comboTimer = Timer.scheduledTimer(withTimeInterval: ControllerExitCombo.holdSeconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onExitCombo?() }
         }
     }
 
     private func bind(_ button: GCControllerButtonInput, _ action: Action) {
         button.pressedChangedHandler = { [weak self] _, _, pressed in
-            MainActor.assumeIsolated { if pressed { self?.onAction?(action) } }
+            MainActor.assumeIsolated { if pressed && NSApp.isActive { self?.onAction?(action) } }
         }
     }
 
     private func bindDirection(_ button: GCControllerButtonInput, _ action: Action) {
         button.pressedChangedHandler = { [weak self] _, _, pressed in
-            MainActor.assumeIsolated { pressed ? self?.hold(action) : self?.letGo(action) }
+            MainActor.assumeIsolated {
+                if !pressed { self?.letGo(action) } else if NSApp.isActive { self?.hold(action) }
+            }
         }
     }
 

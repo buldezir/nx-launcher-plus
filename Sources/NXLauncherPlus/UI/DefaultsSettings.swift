@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Settings → Defaults: cloud saves and launch options for every game. A game's own choice (its Settings sheet) wins.
 struct DefaultsSettings: View {
+    @Environment(AppModel.self) private var model
     @Environment(GameDefaults.self) private var defaults
     @Environment(GameLibrary.self) private var library
     @State private var showAdvanced = false
@@ -30,7 +31,7 @@ struct DefaultsSettings: View {
                             .foregroundStyle(defaults.cloudFolder.isEmpty ? .secondary : .primary)
                             .lineLimit(1).truncationMode(.middle)
                             .help(defaults.cloudFolder)
-                        Button("Change…", action: chooseFolder)
+                        Button("Change…") { model.chooseCloudFolder() }
                     }
                 }
             } header: {
@@ -74,17 +75,6 @@ struct DefaultsSettings: View {
         .formStyle(.grouped)
     }
 
-    private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.directoryURL = defaults.cloudFolder.isEmpty ? GameDefaults.iCloudDrive
-            : URL(fileURLWithPath: defaults.cloudFolder).deletingLastPathComponent()
-        panel.prompt = "Use for Cloud Saves"
-        panel.message = "Choose the iCloud Drive folder for game saves (the one the NX2Apple iPhone app uses, to share saves with it)."
-        if panel.runModal() == .OK, let url = panel.url { defaults.cloudFolder = url.path }
-    }
 }
 
 /// One shared launch option: "Game default" or a value.

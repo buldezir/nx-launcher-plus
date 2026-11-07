@@ -141,8 +141,10 @@ private struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(GameLibrary.self) private var library
     @AppStorage("ui.startFullScreen") private var startFullScreen = false
+    @Environment(ExitCombos.self) private var exitsEnv
 
     var body: some View {
+        @Bindable var exits = exitsEnv
         Form {
             LabeledContent("Library folder") {
                 HStack {
@@ -152,6 +154,19 @@ private struct GeneralSettings: View {
             }
             LabeledContent("Games found", value: "\(library.games.count)")
             Toggle("Open the library in full screen", isOn: $startFullScreen)
+            Section {
+                Picker("Controller combo", selection: $exits.controller) {
+                    ForEach(ControllerExitCombo.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                Picker("Keyboard shortcut", selection: $exits.keyboard) {
+                    ForEach(KeyboardExitCombo.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            } header: {
+                Text("Exit Game")
+            } footer: {
+                Text("Quits the game in front and brings the library back. Hold the controller combo for a second (Back is −, View or Share; Start is +, Menu or Options). Both also work from a streaming client.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text("A game's Settings… edits its own launch options, the same ones its Option-click window in Finder shows. Settings › Defaults sets them for every game.")
                 .font(.caption).foregroundStyle(.secondary)
         }

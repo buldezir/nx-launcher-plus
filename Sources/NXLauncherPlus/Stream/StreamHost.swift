@@ -48,6 +48,7 @@ final class StreamServer {
 
     /// Set by the app: the big-screen view's input, and a way to open the library window when it was closed.
     @ObservationIgnored var navigator: GamepadNavigator?
+    @ObservationIgnored var exitCombos: ExitCombos?
     @ObservationIgnored var openLibrary: (() -> Void)?
     @ObservationIgnored private var savedLibraryFrame: NSRect?
     @ObservationIgnored private var savedLibraryStyle: NSWindow.StyleMask?
@@ -252,7 +253,10 @@ final class StreamServer {
                 await MainActor.run {
                     switch app.kind {
                     case .game(let g): self?.runner.stop(g)
-                    case .launcher: self?.endLauncherSession()   // a game started from it keeps running
+                    case .launcher:
+                        // quitting the launcher app from the client (Nightjar's close, Moonlight's Quit) quits its game too
+                        if let game = self?.launcherGame, self?.runner.isRunning(game) == true { self?.runner.stop(game) }
+                        self?.endLauncherSession()
                     case .desktop: break
                     }
                 }
@@ -278,12 +282,13 @@ final class StreamServer {
             // resuming while a game started from the launcher runs: back into that game
             if launcherInGame, let game = launcherGame, runner.isRunning(game) {
                 let (t, s) = try await startGame(game, fullscreen: fullscreen, faceButtons: faceButtons)
-                return (t, homeSink(s))
+                return (t, gameSink(s, game: game, home: true))
             }
             launcherInGame = false
             return (.windowID(window), launcherSink())
         case .game(let game):
-            return try await startGame(game, fullscreen: fullscreen, faceButtons: faceButtons)
+            let (t, s) = try await startGame(game, fullscreen: fullscreen, faceButtons: faceButtons)
+            return (t, gameSink(s, game: game, home: false))
         }
     }
 
@@ -297,7 +302,7 @@ final class StreamServer {
                 let (t, s) = try await startGame(game, fullscreen: shared.fullscreen, faceButtons: shared.faceButtons)
                 launcherGame = game
                 launcherInGame = true
-                await core.switchTarget(t, sink: homeSink(s))
+                await core.switchTarget(t, sink: gameSink(s, game: game, home: true))
                 log.info("launcher stream: playing \(game.name, privacy: .public)")
             } catch {
                 lastError = error.localizedDescription
@@ -345,10 +350,24 @@ final class StreamServer {
         }
     }
 
-    private func homeSink(_ inner: InputSink) -> InputSink {
-        LauncherGameSink(inner: inner) { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.returnToLauncher() } }
+    /// A streamed game's input with the exit combo (quits the game) and, in a launcher stream, Home (back to the launcher).
+    private func gameSink(_ inner: InputSink, game: Game, home: Bool) -> InputSink {
+        let exit = exitCombos?.snapshot ?? ExitComboSnapshot(controller: .backStart, keyboard: .optionEscape)
+        let onExit: @Sendable () -> Void = { [weak self] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    log.info("exit combo from the client: quitting \(game.name, privacy: .public)")
+                    self?.runner.stop(game)
+                }
+            }
         }
+        var onHome: (@Sendable () -> Void)?
+        if home {
+            onHome = { [weak self] in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.returnToLauncher() } }
+            }
+        }
+        return GameStreamSink(inner: inner, exit: exit, onExit: onExit, onHome: onHome)
     }
 
     private func libraryWindow() -> NSWindow? { LibraryWindow.find() }

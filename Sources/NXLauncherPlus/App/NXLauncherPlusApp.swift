@@ -16,12 +16,14 @@ struct NXLauncherPlusApp: App {
                 .environment(model.defaults)
                 .environment(model.history)
                 .environment(model.gamepad)
+                .environment(model.exits)
         }
         .defaultSize(width: 1280, height: 760)
         .windowStyle(.hiddenTitleBar)
         .windowBackgroundDragBehavior(.enabled)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .appSettings) { SettingsCommand() }
             CommandMenu("Library") {
                 Button("Reload") { model.library.reload() }.keyboardShortcut("r")
                 Button("Choose Folder…") { model.chooseLibraryFolder() }.keyboardShortcut("o")
@@ -35,6 +37,7 @@ struct NXLauncherPlusApp: App {
                 .environment(model.library)
                 .environment(model.server)
                 .environment(model.defaults)
+                .environment(model.exits)
         }
 
         MenuBarExtra(isInserted: Binding(get: { model.server.enabled }, set: { _ in })) {
@@ -72,6 +75,8 @@ final class AppModel {
     let defaults = GameDefaults()
     let history = PlayHistory()
     let gamepad = GamepadNavigator()
+    let exits = ExitCombos()
+    @ObservationIgnored private let hotKey = GlobalHotKey()
     let runner: GameRunner
     let server: StreamServer
 
@@ -79,8 +84,45 @@ final class AppModel {
         runner = GameRunner(defaults: defaults, history: history)
         server = StreamServer(library: library, runner: runner)
         server.navigator = gamepad
+        server.exitCombos = exits
         defaults.attach { [library] in library.games }
         library.onChange = { [defaults] _ in defaults.applyAll() }
+        gamepad.onExitCombo = { [unowned self] in exitFrontGame(from: "controller") }
+        hotKey.onPress = { [unowned self] in exitFrontGame(from: "keyboard") }
+        observeExitCombos()
+    }
+
+    // MARK: exit combos
+
+    /// Quits the game in front (combo from a local controller or the keyboard) and brings the library back.
+    func exitFrontGame(from source: String) {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              let game = library.games.first(where: { runner.hostApp(for: $0)?.processIdentifier == front.processIdentifier })
+        else { return }
+        log.info("exit combo (\(source, privacy: .public)): quitting \(game.name, privacy: .public)")
+        runner.stop(game)
+        showLibrary()
+    }
+
+    func showLibrary() {
+        NSApp.activate()
+        if let w = LibraryWindow.find() { w.makeKeyAndOrderFront(nil) } else { openLibrary?() }
+    }
+
+    /// Keeps the controller combo current and holds the keyboard shortcut only while a game runs.
+    private func observeExitCombos() {
+        withObservationTracking {
+            _ = (exits.controller, exits.keyboard, runner.appsChanged, runner.sessions.count)
+        } onChange: {
+            Task { @MainActor in AppModel.shared.applyExitCombos(); AppModel.shared.observeExitCombos() }
+        }
+        applyExitCombos()
+    }
+
+    private func applyExitCombos() {
+        gamepad.exitCombo = exits.controller
+        let playing = library.games.contains { runner.isRunning($0) }
+        hotKey.set(playing ? exits.keyboard.carbon : nil)
     }
 
     func start() {
@@ -100,6 +142,18 @@ final class AppModel {
         do { try runner.launch(game) } catch {
             NSAlert(error: error).runModal()
         }
+    }
+
+    func chooseCloudFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = defaults.cloudFolder.isEmpty ? GameDefaults.iCloudDrive
+            : URL(fileURLWithPath: defaults.cloudFolder).deletingLastPathComponent()
+        panel.prompt = "Use for Cloud Saves"
+        panel.message = "Choose the iCloud Drive folder for game saves (the one the NX2Apple iPhone app uses, to share saves with it)."
+        if panel.runModal() == .OK, let url = panel.url { defaults.cloudFolder = url.path }
     }
 
     func chooseLibraryFolder() {
