@@ -48,6 +48,9 @@ enum InputParser {
             guard need(16) else { return nil }
             return .gamepadArrival(ControllerInfo(index: Int(byte(8)), kind: ControllerInfo.Kind(rawValue: byte(9)) ?? .unknown,
                                                   capabilities: .init(rawValue: d.le(10)), supportedButtons: d.le(12)))
+        case 0x5500_0006:   // controller motion: u8 controller, u8 sensor, 2 zero bytes, x y z little-endian floats
+            guard need(24), let sensor = MotionSensor(rawValue: byte(9)) else { return nil }
+            return .motion(index: Int(byte(8)), sensor: sensor, x: d.leFloat(12), y: d.leFloat(16), z: d.leFloat(20))
         case 0x5500_0002, 0x5500_0003:   // touch, pen (treated as a finger)
             guard need(24) else { return nil }
             let phase: TouchPhase

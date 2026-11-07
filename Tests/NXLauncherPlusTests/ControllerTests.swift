@@ -44,6 +44,19 @@ private final class Bridge {
         var tv = timeval(tv_sec: 1, tv_usec: 0); setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     }
     deinit { close(fd); unlink(path) }
+    /// The next motion message for `player`: acceleration and rotation.
+    func nextMotion(player: UInt8) -> (acc: [Float], rot: [Float])? {
+        var buf = [UInt8](repeating: 0, count: 256)
+        while true {
+            let n = recv(fd, &buf, buf.count, 0)
+            guard n > 0 else { return nil }
+            guard n == 32, buf[4] == 5, buf[5] == player else { continue }
+            return buf.withUnsafeBytes { p in
+                ((0..<3).map { p.load(fromByteOffset: 8 + $0 * 4, as: Float.self) },
+                 (0..<3).map { p.load(fromByteOffset: 20 + $0 * 4, as: Float.self) })
+            }
+        }
+    }
     /// Buttons of the next pad message for `player`.
     func nextButtons(player: UInt8) -> UInt64? {
         var buf = [UInt8](repeating: 0, count: 256)
@@ -76,4 +89,36 @@ private func mapped(kind: UInt8?, layout: FaceButtonLayout, press: UInt32) -> UI
     #expect(mapped(kind: 3, layout: .label, press: west) == NpadButton.y)
     // a pad the client never announced follows the setting
     #expect(mapped(kind: nil, layout: .label, press: south) == NpadButton.a)
+}
+
+private func motionPacket(index: UInt8, sensor: UInt8, _ x: Float, _ y: Float, _ z: Float) -> Data {
+    var b = Data([index, sensor, 0, 0])
+    for v in [x, y, z] { b.appendLE(v.bitPattern) }
+    return packet(magic: 0x5500_0006, b)
+}
+
+private func near(_ a: [Float], _ b: [Float]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) < 1e-4 } }
+
+@Test func controllerMotionReachesTheGameInApplesFrame() throws {
+    guard case .motion(let i, let sensor, let x, let y, let z)? = InputParser.parse(motionPacket(index: 1, sensor: 2, 1, 2, 3)) else {
+        Issue.record("not a motion packet"); return
+    }
+    #expect(i == 1 && sensor == .gyro && x == 1 && y == 2 && z == 3)
+
+    let bridge = Bridge()
+    let sink = GameInputSink(socketPath: bridge.path)
+    // lying flat, face up: SDL reads +1 G along y (out of the face); Apple's gravity points along -z
+    sink.handle(InputParser.parse(motionPacket(index: 1, sensor: 1, 0, 9.80665, 0))!)
+    let flat = try #require(bridge.nextMotion(player: 1))
+    #expect(near(flat.acc, [0, 0, -1]) && near(flat.rot, [0, 0, 0]))
+    // turning left (counterclockwise seen from above) at 90°/s: SDL's +y, Apple's +z, in rad/s; the last
+    // acceleration stays
+    sink.handle(InputParser.parse(motionPacket(index: 1, sensor: 2, 0, 90, 0))!)
+    let yaw = try #require(bridge.nextMotion(player: 1))
+    #expect(near(yaw.acc, [0, 0, -1]) && near(yaw.rot, [0, 0, .pi / 2]))
+    // tipping the top away from the player (pitch about x) keeps its sign; rolling about SDL's z (toward the player)
+    // is about Apple's -y
+    sink.handle(InputParser.parse(motionPacket(index: 1, sensor: 2, 180, 0, 90))!)
+    let tilt = try #require(bridge.nextMotion(player: 1))
+    #expect(near(tilt.rot, [.pi, -.pi / 2, 0]))
 }

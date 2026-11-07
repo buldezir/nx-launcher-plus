@@ -45,6 +45,8 @@ final class StreamCore: @unchecked Sendable {
     private var media: MediaSession?
     private var clientName = ""
     private var controllers: [Int: ControllerInfo] = [:]
+    private var motionSeen = Set<Int>()
+    private var motionLogged: [String: (count: Int, at: Date)] = [:]
     private let sessionID = String(format: "%08X", UInt32.random(in: 1...UInt32.max))
 
     var hostName: String { hooks.hostName() }
@@ -178,7 +180,7 @@ final class StreamCore: @unchecked Sendable {
         guard let m else { return }
         if terminate { control.terminate() }
         lock.withLock { sink }?.reset()
-        lock.withLock { controllers.removeAll() }
+        lock.withLock { controllers.removeAll(); motionSeen.removeAll(); motionLogged.removeAll() }
         hooks.changed(.controllers([]))
         videoUDP?.reset(); audioUDP?.reset()
         Task { await m.stop() }
@@ -216,9 +218,41 @@ final class StreamCore: @unchecked Sendable {
             }
             return controllers == before ? nil : controllers.values.sorted { $0.index < $1.index }
         }
+        if case .gamepadArrival(let info) = input { requestMotion(info) }
+        if case .motion(let i, let sensor, let x, let y, let z) = input {
+            if lock.withLock({ motionSeen.insert(i).inserted }) { log.info("controller \(i + 1): motion arriving") }
+            // the first few raw samples, a second apart: which way gravity points tells how the client lays out its axes
+            let key = "\(i)-\(sensor.rawValue)"
+            let due = lock.withLock { () -> Bool in
+                let l = motionLogged[key] ?? (0, .distantPast)
+                guard l.count < 8, Date().timeIntervalSince(l.at) >= 1 else { return false }
+                motionLogged[key] = (l.count + 1, Date()); return true
+            }
+            if due {
+                log.info("controller \(i + 1) \(sensor == .gyro ? "gyro °/s" : "accel m/s²", privacy: .public): \(String(format: "%+.2f %+.2f %+.2f", x, y, z), privacy: .public)")
+            }
+        }
         if let changed {
             for c in changed { log.info("controller \(c.index + 1): \(c.kindName, privacy: .public) \(c.featureSummary, privacy: .public)") }
             hooks.changed(.controllers(changed))
+        }
+    }
+
+    /// Motion samples a second asked of each sensor: enough for gyro aiming in a game that reads at 60 fps.
+    static let motionRate: UInt16 = 120
+
+    /// A controller with motion sensors sends them only when asked. Games read them (gyro aiming, motion puzzles);
+    /// the launcher and the desktop ignore them.
+    private func requestMotion(_ info: ControllerInfo) {
+        let c = UInt16(info.index)
+        if info.capabilities.contains(.gyro) || info.capabilities.contains(.accelerometer) {
+            log.info("controller \(info.index + 1): asking for motion at \(Self.motionRate) Hz")
+        }
+        if info.capabilities.contains(.accelerometer) {
+            control.setMotionEvent(controller: c, sensor: MotionSensor.accelerometer.rawValue, rate: Self.motionRate)
+        }
+        if info.capabilities.contains(.gyro) {
+            control.setMotionEvent(controller: c, sensor: MotionSensor.gyro.rawValue, rate: Self.motionRate)
         }
     }
 
@@ -230,7 +264,9 @@ final class StreamCore: @unchecked Sendable {
         case "OPTIONS", "PLAY":
             return RTSPResponse()
         case "DESCRIBE":
-            var body = "a=x-ss-general.featureFlags:1\n"          // touch / pen events
+            // 1: touch / pen events; 2: controller touchpad events, and with them controller motion (clients send motion
+            // only to a host that announces this flag, moonlight-common-c LiSendControllerMotionEvent)
+            var body = "a=x-ss-general.featureFlags:3\n"
             body += "a=x-ss-general.encryptionSupported:1\n"      // control stream V2 only (plaintext video)
             body += "a=x-ss-general.encryptionRequested:1\n"
             if hevcAllowed { body += "sprop-parameter-sets=AAAAAU\n" }

@@ -91,11 +91,12 @@ signs ad-hoc instead; macOS then asks for the permissions again after every rebu
 **Input into games.** macOS has no public virtual-gamepad API. The launcher therefore starts a streamed game with
 `libNXRemote.dylib` injected into its `dmhost` (`DYLD_INSERT_LIBRARIES`; the game builds are ad-hoc signed without
 hardened runtime). The library listens on a Unix socket (`/tmp/nxlauncher-<uid>-<TitleID>.sock`) and calls the host's
-own exported `dm_pad_set_player` / `dm_pad_players` / `dm_touch_set`.
+own exported `dm_pad_set_player` / `dm_pad_players` / `dm_motion_set` / `dm_touch_set`.
 
 | Client input | What the game receives |
 |---|---|
 | Controllers | Real analog Switch pads, up to 8 players. Face buttons follow position, as nxnative maps physical pads. Triggers → ZL/ZR, Start/Back → +/−. |
+| Controller motion | Gyro and accelerometer of controllers that have them (DualSense, DualShock 4, Switch Pro, Joy-Con), for gyro aiming and motion controls. The host asks the client for them at 120 Hz (Sunshine's motion extension); the client must support it. |
 | Keyboard | Player 1 with nxnative's default key map: WASD left stick, arrows D-pad (Shift+arrows right stick), J K U I = A B X Y, Q/E = L/R, Z/C = ZL/ZR, Return/Tab = +/−. |
 | Mouse, touch, pen | The touchscreen. |
 

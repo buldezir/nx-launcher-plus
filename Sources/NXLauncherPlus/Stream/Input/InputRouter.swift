@@ -11,8 +11,13 @@ enum RemoteInput: Sendable {
     case scroll(vertical: Int, horizontal: Int)         // in WHEEL_DELTA (120) units
     case gamepad(GamepadState)
     case gamepadArrival(ControllerInfo)
+    /// A controller's motion sensor, as Moonlight sends it (SDL's frame: x right, y up out of the face, z toward the
+    /// player): accelerometer in m/s² with gravity included, gyro in degrees per second.
+    case motion(index: Int, sensor: MotionSensor, x: Float, y: Float, z: Float)
     case touch(id: UInt32, phase: TouchPhase, x: Float, y: Float)   // x, y normalized 0…1, origin top left
 }
+
+enum MotionSensor: UInt8, Sendable { case accelerometer = 1, gyro = 2 }
 
 enum TouchPhase: Sendable { case down, move, up, cancel, cancelAll, hover }
 
@@ -112,6 +117,7 @@ final class GameInputSink: InputSink, @unchecked Sendable {
     private var mouseDown = false
     private var touches: [UInt32: (Float, Float)] = [:]
     private var kinds: [Int: ControllerInfo.Kind] = [:]
+    private var motion: [Int: (acc: SIMD3<Float>, rot: SIMD3<Float>)] = [:]
     private let layout: FaceButtonLayout
 
     init(socketPath: String, faceButtons: FaceButtonLayout = .position) {
@@ -151,6 +157,15 @@ final class GameInputSink: InputSink, @unchecked Sendable {
             }
         case .gamepadArrival(let info):
             kinds[info.index] = info.kind
+        case .motion(let index, let sensor, let x, let y, let z):
+            guard index >= 0, index < 8 else { break }
+            var m = motion[index] ?? (acc: SIMD3(0, 0, -1), rot: .zero)
+            switch sensor {
+            case .accelerometer: m.acc = Self.appleAcceleration(x, y, z)
+            case .gyro: m.rot = Self.appleRotation(x, y, z)
+            }
+            motion[index] = m
+            sendMotion(player: index, m.acc, m.rot)
         case .key(let vk, let down, _):
             if down { keysDown.insert(vk) } else { keysDown.remove(vk) }
             recomputeKeys()
@@ -184,7 +199,7 @@ final class GameInputSink: InputSink, @unchecked Sendable {
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
-        pads.removeAll(); keysDown.removeAll(); touches.removeAll(); mouseDown = false
+        pads.removeAll(); keysDown.removeAll(); touches.removeAll(); mouseDown = false; motion.removeAll()
         keyButtons = 0; keyAxes = (0, 0, 0, 0)
         var h = header(type: 4, player: 0, count: 0)
         _ = withUnsafeBytes(of: &h) { send(Data($0)) }
@@ -272,6 +287,32 @@ final class GameInputSink: InputSink, @unchecked Sendable {
     }
 
     private func clampStick(_ v: Int16) -> Int32 { max(-32767, Int32(v)) }
+
+    // nxnative's dm_motion_set takes what GameController reports: Apple's controller frame (x right, y away from the
+    // player, z out of the face), acceleration in G pointing the way gravity pulls ((0, 0, -1) lying face up), rotation
+    // in rad/s. Moonlight sends SDL's frame (x right, y out of the face, z toward the player), acceleration as the
+    // sensor's reaction in m/s² ((0, 9.8, 0) lying face up) and rotation in degrees per second.
+    static func appleAcceleration(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> {
+        SIMD3(-x, z, -y) / 9.80665
+    }
+
+    static func appleRotation(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> {
+        SIMD3(x, -z, y) * (.pi / 180)
+    }
+
+    private func sendMotion(player: Int, _ acc: SIMD3<Float>, _ rot: SIMD3<Float>) {
+        // nxr_motion: header(8) acc[3] rot[3] (f32 each) = 32 bytes
+        var d = Data(count: 32)
+        d.withUnsafeMutableBytes { p in
+            var h = header(type: 5, player: UInt8(player), count: 0)
+            withUnsafeBytes(of: &h) { p.copyMemory(from: $0) }
+            for i in 0..<3 {
+                p.storeBytes(of: acc[i], toByteOffset: 8 + i * 4, as: Float.self)
+                p.storeBytes(of: rot[i], toByteOffset: 20 + i * 4, as: Float.self)
+            }
+        }
+        send(d)
+    }
 
     private func sendTouches() {
         // nxr_touch: header(8) + 10 × {u32 id, f32 x, f32 y}

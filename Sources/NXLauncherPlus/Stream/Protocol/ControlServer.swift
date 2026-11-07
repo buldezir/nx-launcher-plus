@@ -22,6 +22,7 @@ final class ControlServer: @unchecked Sendable {
         static let startB: UInt16 = 0x0307
         static let termination: UInt16 = 0x0109
         static let rumble: UInt16 = 0x010B
+        static let setMotionEvent: UInt16 = 0x5501   // Sunshine extension
     }
 
     var onConnected: (@Sendable () -> Void)?
@@ -103,6 +104,13 @@ final class ControlServer: @unchecked Sendable {
         var p = Data()
         p.appendLE(UInt32(0x00C0_FFEE)); p.appendLE(controller); p.appendLE(low); p.appendLE(high)
         send(type: MessageType.rumble, payload: p)
+    }
+
+    /// Asks the client for a controller's motion sensor (1 accelerometer, 2 gyro) at `rate` Hz; 0 stops it.
+    func setMotionEvent(controller: UInt16, sensor: UInt8, rate: UInt16) {
+        var p = Data()
+        p.appendLE(controller); p.appendLE(rate); p.append(sensor)
+        send(type: MessageType.setMotionEvent, payload: p)
     }
 
     private func loop() {

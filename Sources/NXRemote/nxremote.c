@@ -1,7 +1,8 @@
 // NXRemote: loaded into a game's dmhost through DYLD_INSERT_LIBRARIES while the game is streamed.
-// It listens on a Unix datagram socket (path in NXL_REMOTE_SOCK) and feeds the remote client's controllers and
-// touches straight into the host's input paths (dm_pad_set_player / dm_pad_players / dm_touch_set, exported by
-// every nxnative dmhost). Nothing happens in a process that lacks those symbols (nxnative, the launcher itself).
+// It listens on a Unix datagram socket (path in NXL_REMOTE_SOCK) and feeds the remote client's controllers, their
+// motion and touches straight into the host's input paths (dm_pad_set_player / dm_pad_players / dm_motion_set /
+// dm_touch_set, exported by every nxnative dmhost). Nothing happens in a process that lacks those symbols (nxnative,
+// the launcher itself).
 #include "nxremote.h"
 #include <dlfcn.h>
 #include <pthread.h>
@@ -16,10 +17,14 @@ typedef struct { uint32_t id; float x, y; } dm_touch;
 typedef void (*pad_set_player_fn)(int, uint64_t, int32_t, int32_t, int32_t, int32_t);
 typedef void (*pad_players_fn)(uint32_t);
 typedef void (*touch_set_fn)(const dm_touch *, int);
+typedef void (*motion_set_fn)(int, const float[3], const float[3]);
+typedef void (*motion_clear_fn)(int);
 
 static pad_set_player_fn g_pad_set_player;
 static pad_players_fn g_pad_players;
 static touch_set_fn g_touch_set;
+static motion_set_fn g_motion_set;
+static motion_clear_fn g_motion_clear;
 static uint32_t g_mask = 1;
 
 static void handle(const uint8_t *buf, ssize_t n) {
@@ -52,8 +57,15 @@ static void handle(const uint8_t *buf, ssize_t n) {
         g_touch_set(count ? pts : NULL, count);
         break;
     }
+    case NXR_MOTION: {
+        if (n < (ssize_t)sizeof(nxr_motion) || !g_motion_set) return;
+        const nxr_motion *m = (const nxr_motion *)buf;
+        if (m->h.player >= 8) return;
+        g_motion_set(m->h.player, m->acc, m->rot);
+        break;
+    }
     case NXR_RESET:
-        for (int p = 0; p < 8; p++) g_pad_set_player(p, 0, 0, 0, 0, 0);
+        for (int p = 0; p < 8; p++) { g_pad_set_player(p, 0, 0, 0, 0, 0); if (g_motion_clear) g_motion_clear(p); }
         if (g_touch_set) g_touch_set(NULL, 0);
         break;
     }
@@ -77,6 +89,8 @@ __attribute__((constructor)) static void nxremote_init(void) {
     if (!g_pad_set_player) return;   // not a dmhost
     g_pad_players = (pad_players_fn)dlsym(RTLD_DEFAULT, "dm_pad_players");
     g_touch_set = (touch_set_fn)dlsym(RTLD_DEFAULT, "dm_touch_set");
+    g_motion_set = (motion_set_fn)dlsym(RTLD_DEFAULT, "dm_motion_set");
+    g_motion_clear = (motion_clear_fn)dlsym(RTLD_DEFAULT, "dm_motion_clear");
 
     int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
     if (fd < 0) return;
