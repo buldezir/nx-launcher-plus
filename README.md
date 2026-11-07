@@ -29,6 +29,9 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      Settings → Defaults, or per game in its Settings sheet (Default / On / Off). The folder is written to the game's
      `cloudSaves.folder` preference, the one NX2Apple's settings window uses, so starting the game from Finder syncs too.
      The first time it is turned on, macOS asks to let NX Launcher+ access iCloud Drive.
+     With "Optimize Mac Storage", iCloud Drive leaves saves made on other devices in the cloud until opened; while cloud
+     saves are on, NX Launcher+ keeps every `save.dmsync` in the folder downloaded (at start, when the folder changes,
+     every minute, and right before a game starts). Backups stay in the cloud.
 2. **LAN streaming host** that speaks the Moonlight / GameStream protocol (as a Sunshine-class host), so
    [Nightjar](https://github.com/RamazanKara/nightjar) and vanilla Moonlight clients can pair with the Mac, list the
    games and stream them. A **Desktop** entry streams the whole screen.

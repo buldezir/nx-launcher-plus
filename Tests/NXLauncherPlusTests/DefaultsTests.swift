@@ -94,3 +94,23 @@ private let gain: [String: Any] = ["env": "DM_RUMBLE_GAIN", "kind": "range", "de
     #expect(GameDefaults.gameCloudFolder(game) == nil)
     #expect(GameDefaults.cloudSaveFile(folder: folder, game: game) == folder + "/0100000000000004/save.dmsync")
 }
+
+@Test func downloaderSkipsFilesOutsideICloud() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("nxl-dl-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder.appendingPathComponent("0100000000000001"), withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: folder.appendingPathComponent("0100000000000001/save.dmsync"))
+    #expect(CloudSaveDownloader.downloadAll(in: folder.path) == 0)
+    #expect(!CloudSaveDownloader.isInCloudOnly(folder.appendingPathComponent("0100000000000001/save.dmsync")))
+}
+
+/// Live check against a real iCloud Drive folder: NXL_ICLOUD_TEST_FOLDER=<folder> swift test --filter downloaderFetches
+@Test(.enabled(if: ProcessInfo.processInfo.environment["NXL_ICLOUD_TEST_FOLDER"] != nil))
+func downloaderFetchesCloudOnlySaves() async throws {
+    let folder = try #require(ProcessInfo.processInfo.environment["NXL_ICLOUD_TEST_FOLDER"])
+    let requested = CloudSaveDownloader.downloadAll(in: folder)
+    print("requested \(requested) download(s)")
+    let saves = try FileManager.default.contentsOfDirectory(atPath: folder).map { URL(fileURLWithPath: folder).appendingPathComponent("\($0)/save.dmsync") }
+        .filter { FileManager.default.fileExists(atPath: $0.path) }
+    for _ in 0..<120 where saves.contains(where: CloudSaveDownloader.isInCloudOnly) { try await Task.sleep(for: .milliseconds(500)) }
+    #expect(!saves.contains(where: CloudSaveDownloader.isInCloudOnly))
+}

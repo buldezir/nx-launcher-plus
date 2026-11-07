@@ -76,11 +76,13 @@ final class AppModel {
     let history = PlayHistory()
     let gamepad = GamepadNavigator()
     let exits = ExitCombos()
+    let cloudDownloader: CloudSaveDownloader
     @ObservationIgnored private let hotKey = GlobalHotKey()
     let runner: GameRunner
     let server: StreamServer
 
     private init() {
+        cloudDownloader = CloudSaveDownloader(defaults: defaults)
         runner = GameRunner(defaults: defaults, history: history)
         server = StreamServer(library: library, runner: runner)
         server.navigator = gamepad
@@ -127,6 +129,7 @@ final class AppModel {
 
     func start() {
         defaults.applyAll()
+        cloudDownloader.start()
         if server.enabled { server.start() }
     }
 

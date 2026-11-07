@@ -104,6 +104,11 @@ struct LibraryView: View {
         let saves = game.saveFolder(library: library.folder)
         if FileManager.default.fileExists(atPath: saves.path) {
             list.append(HeroAction(id: "saves", title: "Saves", symbol: "externaldrive.fill") { NSWorkspace.shared.open(saves) })
+        } else if let cloud = cloudSave(game) {
+            // not played here yet: the cloud's save comes in at the first start; show where it is
+            list.append(HeroAction(id: "saves", title: "Cloud Save", symbol: "icloud.fill") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: cloud.path)])
+            })
         }
         if server.launcherStreaming {
             list.append(HeroAction(id: "endStream", title: "End Stream", symbol: "xmark.circle.fill") { server.endLauncherStream() })
@@ -164,7 +169,7 @@ struct LibraryView: View {
             game.genre.map { ("tag.fill", $0) },
             history.lastPlayed[game.id].map { ("clock.fill", "Played " + $0.formatted(.relative(presentation: .named))) },
             history.playtimeText(game).map { ("hourglass", $0) },
-            { if case .on = defaults.cloudMode(for: game) { return ("icloud.fill", "Cloud saves") }; return nil }(),
+            cloudItem(game),
             game.version.isEmpty ? nil : ("number", "v\(game.version)"),
         ].compactMap { $0 }
         HStack(spacing: 22 * s) {
@@ -175,6 +180,24 @@ struct LibraryView: View {
         .font(.system(size: 18 * s, weight: .medium))
         .foregroundStyle(.white.opacity(0.75))
         .labelStyle(.titleAndIcon)
+    }
+
+    /// The game's save in the cloud folder, when it syncs and one is there.
+    private func cloudSave(_ game: Game) -> (path: String, date: Date?, inCloud: Bool)? {
+        guard case .on(let folder) = defaults.cloudMode(for: game) else { return nil }
+        let path = GameDefaults.cloudSaveFile(folder: folder, game: game)
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        return (path, date, CloudSaveDownloader.isInCloudOnly(URL(fileURLWithPath: path)))
+    }
+
+    /// "Cloud save · Nov 6, 01:39" (or "downloading"), "Cloud saves" when it syncs but nothing is there yet.
+    private func cloudItem(_ game: Game) -> (String, String)? {
+        guard case .on = defaults.cloudMode(for: game) else { return nil }
+        guard let save = cloudSave(game) else { return ("icloud", "Cloud saves") }
+        if save.inCloud { return ("icloud.and.arrow.down", "Cloud save · downloading") }
+        let when = save.date.map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+        return ("icloud.fill", "Cloud save" + when)
     }
 
     // MARK: Shelf

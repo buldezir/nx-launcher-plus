@@ -64,6 +64,9 @@ final class GameRunner {
         // shared defaults for settings the game has no saved choice for, and cloud saves (environment wins in nxnative)
         env.merge(defaults.launchEnvironment(for: game)) { _, new in new }
         env.merge(defaults.cloudEnvironment(for: game)) { _, new in new }
+        if case .on(let folder) = defaults.cloudMode(for: game) {   // fetch the cloud's save now, if iCloud left it there
+            DispatchQueue.global(qos: .userInitiated).async { CloudSaveDownloader.download(folder: folder, game: game) }
+        }
         defaults.apply(to: game)
         var socketPath: String?
         if let stream {

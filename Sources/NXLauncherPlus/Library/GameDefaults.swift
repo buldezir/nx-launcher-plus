@@ -198,7 +198,7 @@ final class GameDefaults {
     }
 
     /// `<folder>/<TITLE ID>/save.dmsync`, or `<folder>/save.dmsync` for a folder that is already the game's own.
-    static func cloudSaveFile(folder: String, game: Game) -> String {
+    nonisolated static func cloudSaveFile(folder: String, game: Game) -> String {
         (folder as NSString).lastPathComponent.uppercased() == game.id
             ? folder + "/save.dmsync" : folder + "/" + game.id + "/save.dmsync"
     }

@@ -66,7 +66,8 @@ final class GameSettingsPage: BigSettingsPage {
         case .on(let folder):
             let file = GameDefaults.cloudSaveFile(folder: folder, game: game)
             let date = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
-            let when = date.map { "Cloud save from \($0.formatted(date: .abbreviated, time: .shortened))." } ?? "No save in the cloud yet."
+            var when = date.map { "Cloud save from \($0.formatted(date: .abbreviated, time: .shortened))." } ?? "No save in the cloud yet."
+            if date != nil, CloudSaveDownloader.isInCloudOnly(URL(fileURLWithPath: file)) { when += " Downloading from iCloud…" }
             return "Synced through \(PathDisplay.display(folder)). \(when)"
         case .off: return "Saves stay on this Mac."
         case .untouched:
