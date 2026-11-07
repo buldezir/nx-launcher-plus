@@ -228,6 +228,11 @@ final class AppSettingsPage: BigSettingsPage {
                                          detail: "Moonlight and Nightjar on your network can pair with this Mac and play.",
                                          on: server.enabled) { server.setEnabled($0) }]
         guard server.enabled else { return r }
+        if server.launcherStreaming {
+            r.append(BigRow(id: "endStream", section: section, title: "End stream",
+                            detail: "Disconnects the client. A game started from the stream keeps running.",
+                            action: { server.endLauncherStream() }))
+        }
         r += [
             BigSettingsModel.choice("codec", section: section, title: "Video codec", options: [(true, "HEVC"), (false, "H.264")],
                                     current: config.preferHEVC) { config.preferHEVC = $0 },

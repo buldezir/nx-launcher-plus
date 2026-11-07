@@ -25,6 +25,10 @@ final class GameRunner {
     }
 
     private(set) var sessions: [String: Session] = [:]
+    /// Games started but not on screen yet (title ID → when): nxnative is up, the game window is not.
+    private(set) var starting: [String: Date] = [:]
+    /// macOS shows its first-launch "Verifying…" window while a game starts.
+    private(set) var verifying = false
     @ObservationIgnored var onExit: ((Game) -> Void)?
     @ObservationIgnored private let defaults: GameDefaults
     @ObservationIgnored private let history: PlayHistory
@@ -79,6 +83,7 @@ final class GameRunner {
         let s = Session(game: game, process: p, remoteSocket: socketPath)
         sessions[game.id] = s
         history.started(game)
+        watchStart(game)
         log.info("started \(game.name, privacy: .public) (\(game.id, privacy: .public)) streamed=\(stream != nil)")
         return s
     }
@@ -103,6 +108,53 @@ final class GameRunner {
         NSRunningApplication.runningApplications(withBundleIdentifier: game.bundleID).first {
             $0.executableURL?.lastPathComponent == "dmhost" && !$0.isTerminated
         }
+    }
+
+    // MARK: starting
+
+    /// Follows a start until the game's window shows (then brings the game to the front) or nxnative gives up. The first
+    /// start of a new build can take a while: macOS verifies the app before it runs.
+    private func watchStart(_ game: Game) {
+        starting[game.id] = Date()
+        Task { @MainActor in
+            defer { starting[game.id] = nil; if starting.isEmpty { verifying = false } }
+            while sessions[game.id] != nil {
+                if let host = hostApp(for: game), Self.hasWindow(pid: host.processIdentifier) {
+                    host.activate()
+                    return
+                }
+                let v = Self.verificationShown()
+                if v != verifying { verifying = v }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
+
+    /// Waits for the game host and its window (as long as the game is still starting, up to `limit`).
+    func waitUntilOnScreen(_ game: Game, limit: TimeInterval = 600) async throws -> NSRunningApplication {
+        let deadline = Date().addingTimeInterval(limit)
+        while Date() < deadline {
+            if let host = hostApp(for: game), Self.hasWindow(pid: host.processIdentifier) { return host }
+            if sessions[game.id] == nil && hostApp(for: game) == nil { throw StreamError("\(game.name) quit while starting") }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw StreamError("\(game.name) did not start")
+    }
+
+    /// A normal window of `pid` that is big enough to be the game's.
+    static func hasWindow(pid: pid_t) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { w in
+            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+                  let b = w[kCGWindowBounds as String] as? [String: Any] else { return false }
+            return (b["Width"] as? Double ?? 0) > 200 && (b["Height"] as? Double ?? 0) > 150
+        }
+    }
+
+    /// The first-launch check's progress window ("Verifying …") is CoreServicesUIAgent's.
+    static func verificationShown() -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { ($0[kCGWindowOwnerName as String] as? String) == "CoreServicesUIAgent" }
     }
 
     private func ended(_ game: Game) {

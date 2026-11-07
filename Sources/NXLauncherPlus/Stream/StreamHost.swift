@@ -50,6 +50,7 @@ final class StreamServer {
     @ObservationIgnored var navigator: GamepadNavigator?
     @ObservationIgnored var exitCombos: ExitCombos?
     @ObservationIgnored var openLibrary: (() -> Void)?
+    @ObservationIgnored private var pendingLaunch: String?
     @ObservationIgnored private var savedLibraryFrame: NSRect?
     @ObservationIgnored private var savedLibraryStyle: NSWindow.StyleMask?
 
@@ -296,8 +297,10 @@ final class StreamServer {
 
     /// Starts `game` from the streamed launcher and switches the stream to it (or back into it, when it runs already).
     func playFromLauncher(_ game: Game) {
-        guard launcherActive, let core else { return }
+        guard launcherActive, let core, pendingLaunch != game.id else { return }   // already on its way
+        pendingLaunch = game.id
         Task { @MainActor in
+            defer { pendingLaunch = nil }
             do {
                 let (t, s) = try await startGame(game, fullscreen: shared.fullscreen, faceButtons: shared.faceButtons)
                 launcherGame = game
@@ -308,6 +311,13 @@ final class StreamServer {
                 lastError = error.localizedDescription
             }
         }
+    }
+
+    /// End Stream on the streamed launcher: the client disconnects and the session ends; a game keeps running.
+    func endLauncherStream() {
+        guard launcherActive else { return }
+        log.info("launcher stream: ended from the launcher")
+        core?.appExited()
     }
 
     /// The stream shows the launcher again; the game keeps running (Resume picks it up).
@@ -403,15 +413,8 @@ final class StreamServer {
         if session == nil && runner.hostApp(for: game) == nil {
             session = try runner.launch(game, stream: .init(fullscreen: fullscreen))
         }
-        // the game host (dmhost) is started by nxnative a moment later
-        var host = runner.hostApp(for: game)
-        let deadline = Date().addingTimeInterval(30)
-        while host == nil && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(200))
-            host = runner.hostApp(for: game)
-            if runner.sessions[game.id] == nil && host == nil { throw StreamError("\(game.name) quit while starting") }
-        }
-        guard let host else { throw StreamError("\(game.name) did not start") }
+        // dmhost comes a moment after nxnative; a new build's first start waits for macOS to verify it
+        let host = try await runner.waitUntilOnScreen(game)
         host.activate()
         let bridge = GameRunner.remoteSocketPath(for: game)
         if let sock = session?.remoteSocket ?? runner.sessions[game.id]?.remoteSocket ?? (GameInputSink.isAlive(bridge) ? bridge : nil) {

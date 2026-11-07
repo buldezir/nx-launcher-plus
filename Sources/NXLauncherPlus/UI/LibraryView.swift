@@ -94,21 +94,36 @@ struct LibraryView: View {
 
     private func actions(for game: Game) -> [HeroAction] {
         let running = runner.isRunning(game)
-        var list = [HeroAction(id: "play", title: running ? "Resume" : "Play", symbol: running ? "arrow.up.forward.app.fill" : "play.fill",
-                               prominent: true) { play(game) }]
+        let starting = runner.starting[game.id] != nil
+        var list = [starting
+            ? HeroAction(id: "play", title: "Starting…", symbol: "hourglass", prominent: true) {}
+            : HeroAction(id: "play", title: running ? "Resume" : "Play", symbol: running ? "arrow.up.forward.app.fill" : "play.fill",
+                         prominent: true) { play(game) }]
         if running { list.append(HeroAction(id: "quit", title: "Quit Game", symbol: "stop.fill") { runner.stop(game) }) }
         list.append(HeroAction(id: "settings", title: "Settings", symbol: "slider.horizontal.3") { openSettings(game) })
         let saves = game.saveFolder(library: library.folder)
         if FileManager.default.fileExists(atPath: saves.path) {
             list.append(HeroAction(id: "saves", title: "Saves", symbol: "externaldrive.fill") { NSWorkspace.shared.open(saves) })
         }
+        if server.launcherStreaming {
+            list.append(HeroAction(id: "endStream", title: "End Stream", symbol: "xmark.circle.fill") { server.endLauncherStream() })
+        }
         return list
     }
 
     @ViewBuilder private func hero(_ game: Game, _ s: CGFloat) -> some View {
         let running = runner.isRunning(game)
+        let starting = runner.starting[game.id] != nil
         VStack(alignment: .leading, spacing: 18 * s) {
-            if running {
+            if starting {
+                HStack(spacing: 8 * s) {
+                    ProgressView().controlSize(.small).tint(.yellow)
+                    Text(runner.verifying ? "Verifying" : "Starting")
+                }
+                .font(.system(size: 15 * s, weight: .bold)).foregroundStyle(.yellow)
+                .padding(.horizontal, 12 * s).padding(.vertical, 6 * s)
+                .background(.yellow.opacity(0.16), in: Capsule())
+            } else if running {
                 Label("Running", systemImage: "circle.fill")
                     .font(.system(size: 15 * s, weight: .bold)).foregroundStyle(.green)
                     .labelStyle(.titleAndIcon).imageScale(.small)
@@ -122,6 +137,14 @@ struct LibraryView: View {
                 .frame(maxWidth: 900 * s, alignment: .leading)
                 .contentTransition(.opacity)
             metadata(game, s)
+            if starting {
+                Text(runner.verifying
+                     ? "macOS is verifying \(game.name) before its first start. This can take a minute; the game comes to the front when it is ready."
+                     : "Starting \(game.name)… it comes to the front when it is ready.")
+                    .font(.system(size: 17 * s, weight: .medium)).foregroundStyle(.white.opacity(0.8))
+                    .frame(maxWidth: 820 * s, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 14 * s) {
                 ForEach(Array(actions(for: game).enumerated()), id: \.element.id) { i, a in
                     HeroButton(title: a.title, symbol: a.symbol, prominent: a.prominent && zone == .shelf, scale: s,
@@ -230,7 +253,9 @@ struct LibraryView: View {
             list.append(.init(action: .confirm, key: "return", title: "Select"))
             list.append(.init(action: .back, key: "esc", title: "Back"))
         } else {
-            list.append(.init(action: .confirm, key: "return", title: running ? "Resume" : "Play"))
+            if runner.starting[game.id] == nil {
+                list.append(.init(action: .confirm, key: "return", title: running ? "Resume" : "Play"))
+            }
             list.append(.init(action: .secondary, key: "⌘I", title: "Game Settings"))
             if running { list.append(.init(action: .tertiary, key: "⌘⌫", title: "Quit Game")) }
         }
