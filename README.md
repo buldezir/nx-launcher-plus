@@ -67,7 +67,7 @@ signs ad-hoc instead; macOS then asks for the permissions again after every rebu
 4. Pick **NX Launcher+** to get the big-screen library on the client and drive it with the client's controller (or
    arrows/Return/Esc): starting a game switches the same stream to the game, without reconnecting. Press Home/Guide
    to return to the library while the game keeps running, or the exit combo to quit the game; when the game quits,
-   the stream returns to the library by itself. **End Stream** (in the action row, or in Settings → Streaming) ends the
+   the stream returns to the library by itself. **End Stream** (in the top bar — ↑ from the action row — or in Settings → Streaming) ends the
    session from the library; a game started from it keeps running. A game's first start waits for macOS to verify the
    new build (often a minute or two): the library shows "Starting"/"Verifying", and the stream switches to the game,
    which comes to the front, as soon as its window is up. Quitting the NX Launcher+ app from the client (Nightjar's close, Moonlight's

@@ -11,11 +11,12 @@ struct LibraryView: View {
     @Environment(GameDefaults.self) private var defaults
     @Environment(GamepadNavigator.self) private var gamepad
 
-    enum Zone: Equatable { case shelf, actions }
+    enum Zone: Equatable { case shelf, actions, topBar }
 
     @State private var focusedID: Game.ID?
     @State private var zone: Zone = .shelf
     @State private var actionIndex = 0
+    @State private var topIndex = 0
     @State private var settingsModel: BigSettingsModel?
     @State private var isFullScreen = false
     @FocusState private var keyboardFocus: Bool
@@ -33,7 +34,9 @@ struct LibraryView: View {
             ZStack {
                 Backdrop(game: focused, size: geo.size)
                 VStack(alignment: .leading, spacing: 0) {
-                    TopBar(scale: s) { openAppSettings() }
+                    TopBar(scale: s, items: topItems, focus: zone == .topBar ? topIndex : nil) { i in
+                        zone = .topBar; topIndex = i; topItems[i].run()
+                    }
                     if games.isEmpty {
                         emptyState(s)
                     } else if let game = focused {
@@ -109,9 +112,6 @@ struct LibraryView: View {
             list.append(HeroAction(id: "saves", title: "Cloud Save", symbol: "icloud.fill") {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: cloud.path)])
             })
-        }
-        if server.launcherStreaming {
-            list.append(HeroAction(id: "endStream", title: "End Stream", symbol: "xmark.circle.fill") { server.endLauncherStream() })
         }
         return list
     }
@@ -200,6 +200,18 @@ struct LibraryView: View {
         return ("icloud.fill", "Cloud save" + when)
     }
 
+    /// The top bar's buttons: End Stream while a client streams the launcher, and Settings.
+    private var topItems: [TopItem] {
+        var list: [TopItem] = []
+        if server.launcherStreaming {
+            list.append(TopItem(id: "endStream", title: "End Stream", symbol: "xmark.circle.fill", destructive: true) {
+                server.endLauncherStream()
+            })
+        }
+        list.append(TopItem(id: "settings", title: nil, symbol: "gearshape.fill") { openAppSettings() })
+        return list
+    }
+
     // MARK: Shelf
 
     @ViewBuilder private func shelf(_ s: CGFloat) -> some View {
@@ -272,7 +284,7 @@ struct LibraryView: View {
     private func hints(for game: Game) -> [HintBar.Hint] {
         let running = runner.isRunning(game)
         var list: [HintBar.Hint] = []
-        if zone == .actions {
+        if zone == .actions || zone == .topBar {
             list.append(.init(action: .confirm, key: "return", title: "Select"))
             list.append(.init(action: .back, key: "esc", title: "Back"))
         } else {
@@ -308,6 +320,11 @@ struct LibraryView: View {
         case (.actions, .right):
             withAnimation(.snappy(duration: 0.15)) { actionIndex = min(actions(for: game).count - 1, actionIndex + 1) }
         case (.actions, .down), (.actions, .back): withAnimation(.snappy(duration: 0.15)) { zone = .shelf }
+        case (.actions, .up): withAnimation(.snappy(duration: 0.15)) { zone = .topBar; topIndex = 0 }
+        case (.topBar, .left): withAnimation(.snappy(duration: 0.15)) { topIndex = max(0, topIndex - 1) }
+        case (.topBar, .right): withAnimation(.snappy(duration: 0.15)) { topIndex = min(topItems.count - 1, topIndex + 1) }
+        case (.topBar, .down), (.topBar, .back): withAnimation(.snappy(duration: 0.15)) { zone = .actions; actionIndex = 0 }
+        case (.topBar, .confirm): if topItems.indices.contains(topIndex) { topItems[topIndex].run() }
         case (.actions, .confirm):
             let list = actions(for: game)
             if list.indices.contains(actionIndex) { list[actionIndex].run() }
@@ -495,9 +512,20 @@ private struct HeroButton: View {
     }
 }
 
+/// A button of the top bar: things about the whole app or session, not the selected game.
+struct TopItem: Identifiable {
+    let id: String
+    let title: String?          // nil: icon only
+    let symbol: String
+    var destructive = false
+    let run: () -> Void
+}
+
 private struct TopBar: View {
     let scale: CGFloat
-    let onSettings: () -> Void
+    let items: [TopItem]
+    let focus: Int?
+    let tap: (Int) -> Void
     @Environment(StreamServer.self) private var server
     @State private var streamOpen = false
 
@@ -517,12 +545,27 @@ private struct TopBar: View {
             .popover(isPresented: $streamOpen, arrowEdge: .bottom) {
                 StreamPanel().environment(server).frame(width: 300).padding(14)
             }
-            Button(action: onSettings) {
-                Image(systemName: "gearshape.fill").font(.system(size: 17 * scale)).foregroundStyle(.white.opacity(0.8))
-                    .padding(7 * scale).background(.white.opacity(0.12), in: Circle())
+            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                let focused = focus == i
+                Button { tap(i) } label: {
+                    Group {
+                        if let title = item.title {
+                            Label(title, systemImage: item.symbol)
+                                .font(.system(size: 15 * scale, weight: .bold))
+                                .padding(.horizontal, 14 * scale).padding(.vertical, 7 * scale)
+                        } else {
+                            Image(systemName: item.symbol).font(.system(size: 17 * scale)).padding(7 * scale)
+                        }
+                    }
+                    .foregroundStyle(focused ? Color.black : item.destructive ? Color(red: 1, green: 0.45, blue: 0.42) : .white.opacity(0.85))
+                    .background(Capsule().fill(focused ? Color.white : item.destructive ? Color.red.opacity(0.2) : .white.opacity(0.12)))
+                    .shadow(color: focused ? .white.opacity(0.45) : .clear, radius: 12 * scale)
+                    .scaleEffect(focused ? 1.08 : 1)
+                }
+                .buttonStyle(.plain)
+                .help(item.title ?? "Settings")
+                .animation(.snappy(duration: 0.15), value: focused)
             }
-            .buttonStyle(.plain)
-            .help("Settings")
             TimelineView(.periodic(from: .now, by: 15)) { ctx in
                 Text(ctx.date.formatted(date: .omitted, time: .shortened))
                     .font(.system(size: 20 * scale, weight: .semibold)).monospacedDigit()
