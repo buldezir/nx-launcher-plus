@@ -439,8 +439,10 @@ final class StreamServer {
         if let sock = session?.remoteSocket ?? runner.sessions[game.id]?.remoteSocket ?? (GameInputSink.isAlive(bridge) ? bridge : nil) {
             return (.window(pid: host.processIdentifier), GameInputSink(socketPath: sock, faceButtons: faceButtons))
         }
-        // started outside the launcher: no injected input bridge; drive it like a desktop app
-        lastError = "\(game.name) was started outside NX Launcher+: controllers need it started from the stream."
+        // started outside the launcher (or a MacNativeGames game, which has no input bridge): drive it like a desktop app
+        lastError = game.mng != nil
+            ? "\(game.name) is a MacNativeGames build: the client's keyboard and mouse reach it, its controllers not yet."
+            : "\(game.name) was started outside NX Launcher+: controllers need it started from the stream."
         return (.window(pid: host.processIdentifier), DesktopInputSink(display: CGMainDisplayID()))
     }
 

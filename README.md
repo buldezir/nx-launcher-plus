@@ -3,7 +3,7 @@
 A small native macOS app (Apple silicon, macOS 26+) with two jobs:
 
 1. **Launcher** for games built with [NX2Apple](https://github.com/LNPANDY/NX2Apple) for “This Mac”: a big-screen home
-   for every `<TitleID>.app` in your library folder (default `~/NX2Apple`). The selected game's art fills the screen,
+   for every game app in your library folder (default `~/NX2Apple`), nxnative builds and MacNativeGames builds alike. The selected game's art fills the screen,
    with its title, details (genre, last played, playtime, cloud saves) and actions above a shelf of large tiles, most
    recently played first. Use it from the couch with a controller: D-pad or stick to move, A to play, X for the
    game's settings, Y to quit a running game, ↑ to the action buttons, B to go back, LB/RB to page, Menu (Start) for
@@ -37,6 +37,29 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      With "Optimize Mac Storage", iCloud Drive leaves saves made on other devices in the cloud until opened; while cloud
      saves are on, NX Launcher+ keeps every `save.dmsync` in the folder downloaded (at start, when the folder changes,
      every minute, and right before a game starts). Backups stay in the cloud.
+   - **MacNativeGames builds.** NX2Apple can also build a game with
+     [MacNativeGames](https://github.com/ly05010419/macnativegames) (Tears of the Kingdom, Breath of the Wild, Donkey
+     Kong Bananza, Pokopia). Such an app (`org.macnativegames.*`, one executable that is launcher and game) shows up in
+     the library like the others, under its title ID (from the folder NX2Apple built it in), so its play history
+     carries on from the nxnative build. NX Launcher+ opens it as an app, as `open --env TOTK_LANG=ru <app>` would.
+     - **Language**: the build has no language choice of its own (it follows the Mac's). Its Settings sheet has *Game
+       language* (Mac's language or a Switch language), passed as `TOTK_LANG`; without a choice of its own it follows
+       Settings → Defaults → Game language, as nxnative games do.
+     - **Settings**: the build keeps its settings in one-word files under
+       `~/Library/Application Support/MacNativeGames/<TOTK|BotW|…>/` that its own settings panel (key 1, or L3 + R3)
+       writes. The Settings sheet edits the main ones there (resolution, frame lock or MetalFX interpolation, overlay,
+       FPS graph, HDR, controller type, rumble and its strength, gyro, mouse, background controller input); a change
+       applies from the game's next start. They are the game's own and are not shared defaults.
+     - **Cloud saves** go through the same folder with the build's own save sync: `TOTK_CLOUD_SAVE_FOLDER` at launch
+       (and the Save Sync folder in `org.macnativegames.save-sync`, so a start from Finder syncs too), the save in
+       `<folder>/<game name>/Users/<user id>/Saves/current`. Off is `TOTK_CLOUD_SAVE_DIR=0`.
+     - **Saves from the nxnative build** move before the first start, with the cloud folder as the source of truth: a
+       new profile takes the user whose save is newest in the cloud folder (so every Mac and iPhone plays as the same
+       user); a user with no save there gets the old `<folder>/<TitleID>/save.dmsync` unpacked there as generation 1 (and
+       in its own empty save area); without sync, an empty save area gets the cloud's save, else the old Mac one in
+       `<library>/save/<TitleID>`. A save already there, on either side, is never replaced: the game's sync decides.
+     - Streaming such a game works for its picture and sound and the client's keyboard and mouse; remote controllers do
+       not reach it yet (NXRemote feeds nxnative's `dmhost` only).
 2. **LAN streaming host** that speaks the Moonlight / GameStream protocol (as a Sunshine-class host), so
    [Nightjar](https://github.com/RamazanKara/nightjar) and vanilla Moonlight clients can pair with the Mac, list the
    games and stream them. A **Desktop** entry streams the whole screen.

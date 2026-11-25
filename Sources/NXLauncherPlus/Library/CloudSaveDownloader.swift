@@ -4,7 +4,8 @@ import Foundation
 /// devices in the cloud (placeholders) until something opens them; the engine would then wait for the download at
 /// game start. While cloud saves are in use, every `save.dmsync` in the folder (`<folder>/<TITLE ID>/save.dmsync`, or
 /// the folder's own) is asked to download: at start, when the folder changes, and on a slow sweep, since iCloud may
-/// let a copy go again. Backups (`-backups` folders) are left in the cloud.
+/// let a copy go again. Backups (`-backups` folders) are left in the cloud. A MacNativeGames game's saves are folders,
+/// `<folder>/<game name>/Users/<user>/Saves/current`: their files are asked for too.
 @MainActor
 final class CloudSaveDownloader {
     private let defaults: GameDefaults
@@ -62,6 +63,13 @@ final class CloudSaveDownloader {
         var files = [root.appendingPathComponent("save.dmsync")]
         for name in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where !name.hasPrefix(".") && !name.hasSuffix("-backups") {
             files.append(root.appendingPathComponent(name).appendingPathComponent("save.dmsync"))
+            let users = root.appendingPathComponent(name).appendingPathComponent("Users")
+            for user in (try? fm.contentsOfDirectory(atPath: users.path)) ?? [] where !user.hasPrefix(".") {
+                let current = users.appendingPathComponent(user).appendingPathComponent("Saves/current")
+                for rel in (fm.subpaths(atPath: current.path) ?? []) where !rel.hasPrefix(".") && !rel.contains("/.") {
+                    files.append(current.appendingPathComponent(rel))
+                }
+            }
         }
         return files.filter(request).count
     }

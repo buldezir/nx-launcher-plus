@@ -4,7 +4,8 @@ import SwiftUI
 // MARK: - Game
 
 /// A game's settings: its cloud saves choice and its launch options (dm/launcher.json), saved where nxnative reads
-/// them (`launcher.<VAR>` in its domain) on top of the shared defaults.
+/// them (`launcher.<VAR>` in its domain) on top of the shared defaults. A MacNativeGames game: its language, and the
+/// main rows of its own settings panel (key 1), written to the files that panel keeps.
 @MainActor
 final class GameSettingsPage: BigSettingsPage {
     let game: Game
@@ -34,6 +35,10 @@ final class GameSettingsPage: BigSettingsPage {
             r.append(BigSettingsModel.toggle("advanced", section: "More", title: "Advanced settings", on: showAdvanced) { [unowned self] in
                 showAdvanced = $0
             })
+        }
+        if game.mng != nil, settings.contains(where: { if case .file = $0.storage { true } else { false } }) {
+            r.append(BigRow(id: "panel", section: "More", title: "In the game: Settings (key 1)",
+                            detail: "These are the game's own settings, also in its settings panel (key 1, or L3 + R3 on a controller), which has more. A change made here applies from the game's next start."))
         }
         if !saved.isEmpty {
             r.append(BigRow(id: "useDefaults", section: "More", title: "Use defaults for every setting",
@@ -67,6 +72,7 @@ final class GameSettingsPage: BigSettingsPage {
             let file = GameDefaults.cloudSaveFile(folder: folder, game: game)
             let date = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
             var when = date.map { "Cloud save from \($0.formatted(date: .abbreviated, time: .shortened))." } ?? "No save in the cloud yet."
+            if game.mng != nil, date != nil, file.hasSuffix(".dmsync") { when += " The next start moves this save from the nxnative build." }
             if date != nil, CloudSaveDownloader.isInCloudOnly(URL(fileURLWithPath: file)) { when += " Downloading from iCloud…" }
             return "Synced through \(PathDisplay.display(folder)). \(when)"
         case .off: return "Saves stay on this Mac."
@@ -101,7 +107,7 @@ final class GameSettingsPage: BigSettingsPage {
     }
 
     private func reload() {
-        saved = Dictionary(uniqueKeysWithValues: settings.compactMap { s in store.savedValue(for: s.env).map { (s.env, $0) } })
+        saved = Dictionary(uniqueKeysWithValues: settings.compactMap { s in store.savedValue(for: s).map { (s.env, $0) } })
     }
 }
 

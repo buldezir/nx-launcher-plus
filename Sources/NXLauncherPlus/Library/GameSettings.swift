@@ -1,6 +1,7 @@
 import Foundation
 
-/// One launch option from a game's `dm/launcher.json` (nxnative's settings schema, version 1).
+/// One launch option: from an nxnative game's `dm/launcher.json` (its settings schema, version 1), or one of the
+/// settings NX Launcher+ offers for a MacNativeGames game (MacNativeGame.settings).
 struct GameSetting: Identifiable, Hashable, Sendable {
     enum Kind: Hashable, Sendable {
         case choice([(value: String, label: String)])
@@ -26,16 +27,33 @@ struct GameSetting: Identifiable, Hashable, Sendable {
     let defaultValue: String
     let basic: Bool
     let needs: (env: String, value: String)?
+    let storage: Storage
+
+    /// Where a game's own choice is kept and how it reaches the game.
+    enum Storage: Hashable, Sendable {
+        case nxnative                       // `launcher.<env>` in the game's domain, read by nxnative; `env` at launch
+        case launch(String)                 // kept by NX Launcher+, passed in this variable at launch
+        case file(String, shared: Bool)     // a MacNativeGames settings file (the game's settings panel writes it too)
+    }
 
     var id: String { env }
+
+    /// The variable a launch passes the value in, if any.
+    var launchVariable: String? {
+        switch storage {
+        case .nxnative: env
+        case .launch(let name): name
+        case .file: nil
+        }
+    }
 
     static func == (a: GameSetting, b: GameSetting) -> Bool { a.env == b.env && a.kind == b.kind && a.defaultValue == b.defaultValue }
     func hash(into h: inout Hasher) { h.combine(env) }
 
     init(env: String, kind: Kind, section: String, label: String, note: String, defaultValue: String, basic: Bool,
-         needs: (env: String, value: String)?) {
+         needs: (env: String, value: String)?, storage: Storage = .nxnative) {
         self.env = env; self.kind = kind; self.section = section; self.label = label; self.note = note
-        self.defaultValue = defaultValue; self.basic = basic; self.needs = needs
+        self.defaultValue = defaultValue; self.basic = basic; self.needs = needs; self.storage = storage
     }
 
     /// Whether nxnative takes `v` for this setting (an option, the toggle's on/off, a number in range).
@@ -59,7 +77,7 @@ struct GameSetting: Identifiable, Hashable, Sendable {
         let extra = theirs.filter { t in !mine.contains { $0.value == t.value } }
         guard !extra.isEmpty else { return self }
         return GameSetting(env: env, kind: .choice(mine + extra), section: section, label: label, note: note,
-                           defaultValue: defaultValue, basic: basic || other.basic, needs: needs)
+                           defaultValue: defaultValue, basic: basic || other.basic, needs: needs, storage: storage)
     }
 
     init?(json: [String: Any]) {
@@ -70,6 +88,7 @@ struct GameSetting: Identifiable, Hashable, Sendable {
         self.note = (json["note"] as? String) ?? ""
         self.defaultValue = GameSetting.string(json["default"]) ?? ""
         self.basic = (json["level"] as? String) == "basic"
+        self.storage = .nxnative
         if let needs = json["needs"] as? String, let eq = needs.firstIndex(of: "=") {
             self.needs = (String(needs[..<eq]), String(needs[needs.index(after: eq)...]))
         } else { self.needs = nil }
@@ -98,6 +117,7 @@ struct GameSetting: Identifiable, Hashable, Sendable {
     }
 
     static func load(for game: Game) -> [GameSetting] {
+        if let mng = game.mng { return mng.settings() }
         guard let data = try? Data(contentsOf: game.settingsSchemaURL),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = root["settings"] as? [[String: Any]] else { return [] }
@@ -105,13 +125,24 @@ struct GameSetting: Identifiable, Hashable, Sendable {
     }
 }
 
-/// The saved choices nxnative itself reads at launch: `launcher.<ENV>` strings in the game's own defaults domain
-/// (`org.nxnative.<titleid>`). Writing here is the same as changing them in the game's Option-click settings window.
+/// A game's own choices, where its engine reads them:
+/// - nxnative: `launcher.<ENV>` strings in the game's own defaults domain (`org.nxnative.<titleid>`), the same as its
+///   Option-click settings window;
+/// - MacNativeGames: the settings panel's files (no file: the game's default), and what only a launch can pass (the
+///   language) in NX Launcher+'s own defaults.
 struct GameSettingsStore {
     let game: Game
     private var defaults: UserDefaults? { UserDefaults(suiteName: game.bundleID) }
 
+    func savedValue(for setting: GameSetting) -> String? {
+        switch setting.storage {
+        case .nxnative: return savedValue(for: setting.env)
+        case .launch: return UserDefaults.standard.string(forKey: launchKey(setting))
+        case .file(let name, let shared): return game.mng.flatMap { MacNativeSettingFiles.read($0.settingsFile(name, shared: shared)) }
+        }
+    }
 
+    /// nxnative's saved choice for `env`.
     func savedValue(for env: String) -> String? {
         switch defaults?.object(forKey: "launcher.\(env)") {
         case let s as String: return s
@@ -121,15 +152,27 @@ struct GameSettingsStore {
     }
 
     /// Saves a choice; one equal to `inherited` (what the setting is without a choice: the shared default or the game's
-    /// own) removes the key, so the game keeps following the shared defaults.
+    /// own) removes it, so the game keeps following the shared defaults (or, for a settings file, its own default).
     func set(_ value: String, for setting: GameSetting, inherited: String) {
-        if setting.same(value, inherited) { defaults?.removeObject(forKey: "launcher.\(setting.env)") }
-        else { defaults?.set(value, forKey: "launcher.\(setting.env)") }
+        if setting.same(value, inherited) { clear(setting); return }
+        switch setting.storage {
+        case .nxnative: defaults?.set(value, forKey: "launcher.\(setting.env)")
+        case .launch: UserDefaults.standard.set(value, forKey: launchKey(setting))
+        case .file(let name, let shared):
+            if let mng = game.mng { MacNativeSettingFiles.write(value, to: mng.settingsFile(name, shared: shared)) }
+        }
     }
 
-    func clear(_ setting: GameSetting) { defaults?.removeObject(forKey: "launcher.\(setting.env)") }
-
-    func resetAll(_ settings: [GameSetting]) {
-        for s in settings { defaults?.removeObject(forKey: "launcher.\(s.env)") }
+    func clear(_ setting: GameSetting) {
+        switch setting.storage {
+        case .nxnative: defaults?.removeObject(forKey: "launcher.\(setting.env)")
+        case .launch: UserDefaults.standard.removeObject(forKey: launchKey(setting))
+        case .file(let name, let shared):
+            if let mng = game.mng { MacNativeSettingFiles.remove(mng.settingsFile(name, shared: shared)) }
+        }
     }
+
+    func resetAll(_ settings: [GameSetting]) { for s in settings { clear(s) } }
+
+    private func launchKey(_ s: GameSetting) -> String { "games.\(game.bundleID).\(s.env)" }
 }

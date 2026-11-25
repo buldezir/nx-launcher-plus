@@ -1,8 +1,11 @@
 import AppKit
 import Foundation
 
-/// One game built by NX2Apple / nxnative for the Mac: `<TitleID>.app` with `nxnative` (its settings launcher),
-/// `dmhost` (the game host) and `Contents/Resources/dm/launcher.json` (its launch options).
+/// One game built for the Mac by NX2Apple, with one of two engines:
+/// - **nxnative**: `<TitleID>.app` with `nxnative` (its settings launcher), `dmhost` (the game host) and
+///   `Contents/Resources/dm/launcher.json` (its launch options).
+/// - **macnativegames** (github.com/ly05010419/MacNativeGames): one executable that is both launcher and game, settings
+///   in one-word files under `~/Library/Application Support/MacNativeGames/<folder>` and saves in that folder's profile.
 struct Game: Identifiable, Hashable, Sendable {
     let id: String              // title ID, e.g. 0100A00019DE0000
     let name: String
@@ -10,15 +13,26 @@ struct Game: Identifiable, Hashable, Sendable {
     let bundleURL: URL
     let bundleID: String
     let category: String?
+    let engine: Engine
+
+    enum Engine: Hashable, Sendable {
+        case nxnative
+        case macNativeGames(MacNativeGame)
+    }
+
+    var mng: MacNativeGame? { if case .macNativeGames(let m) = engine { m } else { nil } }
 
     var launcherURL: URL { bundleURL.appendingPathComponent("Contents/MacOS/nxnative") }
     var hostURL: URL { bundleURL.appendingPathComponent("Contents/MacOS/dmhost") }
     var settingsSchemaURL: URL { bundleURL.appendingPathComponent("Contents/Resources/dm/launcher.json") }
     var iconURL: URL { bundleURL.appendingPathComponent("Contents/Resources/AppIcon.icns") }
 
-    /// Where nxnative keeps saves and logs for a game living in an NX2Apple library folder.
-    func saveFolder(library: URL) -> URL { library.appendingPathComponent("save/\(id)") }
-    func logFile(library: URL) -> URL { library.appendingPathComponent("log/\(id).log") }
+    /// Where the game keeps its saves: nxnative's in the NX2Apple library folder, macnativegames' in its profile.
+    func saveFolder(library: URL) -> URL {
+        mng?.profile.appendingPathComponent("save") ?? library.appendingPathComponent("save/\(id)")
+    }
+    /// The game's log (a macnativegames game writes one only with its debug log on).
+    func logFile(library: URL) -> URL { mng?.logFile ?? library.appendingPathComponent("log/\(id).log") }
 
     var genre: String? {
         guard let category, category.hasPrefix("public.app-category.") else { return nil }
@@ -30,16 +44,31 @@ struct Game: Identifiable, Hashable, Sendable {
     init?(bundleURL: URL) {
         let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
         guard let data = try? Data(contentsOf: plistURL),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let titleID = plist["DMTitleID"] as? String,
-              FileManager.default.isExecutableFile(atPath: bundleURL.appendingPathComponent("Contents/MacOS/nxnative").path)
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         else { return nil }
-        self.id = titleID.uppercased()
-        self.name = (plist["CFBundleDisplayName"] as? String) ?? (plist["CFBundleName"] as? String) ?? titleID
+        let fm = FileManager.default
+        let displayName = (plist["CFBundleDisplayName"] as? String) ?? (plist["CFBundleName"] as? String)
         self.version = (plist["CFBundleShortVersionString"] as? String) ?? ""
         self.bundleURL = bundleURL
-        self.bundleID = (plist["CFBundleIdentifier"] as? String) ?? "org.nxnative.\(titleID.lowercased())"
         self.category = plist["LSApplicationCategoryType"] as? String
+        if let titleID = plist["DMTitleID"] as? String,
+           fm.isExecutableFile(atPath: bundleURL.appendingPathComponent("Contents/MacOS/nxnative").path) {
+            self.id = titleID.uppercased()
+            self.name = displayName ?? titleID
+            self.bundleID = (plist["CFBundleIdentifier"] as? String) ?? "org.nxnative.\(titleID.lowercased())"
+            self.engine = .nxnative
+        } else if let mng = MacNativeGame(bundleURL: bundleURL, plist: plist) {
+            self.bundleID = mng.bundleID
+            self.id = mng.titleID ?? mng.bundleID
+            // NX2Apple names the app after the full title ("The Legend of Zelda - Tears of the Kingdom.app") while the
+            // build calls it "Tears of the Kingdom": the full title keeps the library's names alike
+            let file = bundleURL.deletingPathExtension().lastPathComponent.replacingOccurrences(of: " - ", with: ": ")
+            let short = displayName ?? file
+            self.name = file.lowercased().hasSuffix(short.lowercased()) ? file : short
+            self.engine = .macNativeGames(mng)
+        } else {
+            return nil
+        }
     }
 }
 

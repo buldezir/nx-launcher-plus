@@ -10,6 +10,10 @@ import Observation
 /// Cloud saves use nxnative's own save sync: the folder goes into `cloudSaves.folder` in the game's preferences domain
 /// (what NX2Apple's settings window writes, so a start from Finder syncs too) and into `DM_SAVE_SYNC` at launch. The
 /// save is `<folder>/<TITLE ID>/save.dmsync`, the same file the NX2Apple iPhone app syncs.
+///
+/// A MacNativeGames game syncs through the same folder with its own save sync: `TOTK_CLOUD_SAVE_FOLDER` at launch (and
+/// in `org.macnativegames.save-sync`, its Save Sync menu's choice, while any such game syncs), its saves in
+/// `<folder>/<game name>/Users/<user>/Saves/current`. MacNativeSaves moves the old `save.dmsync` there.
 @Observable
 @MainActor
 final class GameDefaults {
@@ -29,8 +33,9 @@ final class GameDefaults {
     /// Only a game's basic settings (frame rate, render scale, console mode, language, display mode, rumble) are shared.
     /// The advanced ones are tuned and tested per game (present snapshots, the encode thread, …): one value for every
     /// game overrode those choices, and Tears of the Kingdom with Breath of the Wild's present snapshots and the encode
-    /// thread on fell from 60 to 20 fps. A shared value saved for one of them earlier is ignored.
-    static func shares(_ s: GameSetting) -> Bool { s.basic }
+    /// thread on fell from 60 to 20 fps. A shared value saved for one of them earlier is ignored. A MacNativeGames game's
+    /// settings files are its own; its language (DM_LANG's codes, passed as TOTK_LANG) follows the shared one.
+    static func shares(_ s: GameSetting) -> Bool { s.basic && s.launchVariable != nil }
 
     /// Starts games with present snapshots off even when their tested default turns them on. Profiles turn them on
     /// after tests on an iPhone (Breath of the Wild: 60 fps there, 30 without), but on a Mac in fullscreen the frame
@@ -59,13 +64,21 @@ final class GameDefaults {
     /// Whether any shared value is in use.
     func hasValues(in catalog: [GameSetting]) -> Bool { catalog.contains { values[$0.env] != nil } }
 
-    /// The shared values and fixes a launch passes for `game` (settings without a saved choice of their own).
+    /// The shared values and fixes a launch passes for `game` (settings without a saved choice of their own), and the
+    /// choices only a launch passes (a MacNativeGames game's language; its default, the Mac's, passes nothing).
     func launchEnvironment(for game: Game) -> [String: String] {
         let store = GameSettingsStore(game: game)
         var env: [String: String] = [:]
-        for s in GameSetting.load(for: game) where store.savedValue(for: s.env) == nil {
-            if Self.shares(s), let v = values[s.env], s.accepts(v) { env[s.env] = v }
-            else if let v = fix(s) { env[s.env] = v }
+        for s in GameSetting.load(for: game) {
+            guard let variable = s.launchVariable else { continue }
+            let own = store.savedValue(for: s)
+            if case .launch = s.storage {
+                let v = own ?? inherited(s)
+                if !s.same(v, s.defaultValue) { env[variable] = v }
+            } else if own == nil {
+                if Self.shares(s), let v = values[s.env], s.accepts(v) { env[variable] = v }
+                else if let v = fix(s) { env[variable] = v }
+            }
         }
         return env
     }
@@ -155,23 +168,41 @@ final class GameDefaults {
     }
 
     /// `DM_SAVE_SYNC` for a launch: the folder, `0` for off, nothing when this launcher leaves it to the game.
+    /// A MacNativeGames game: `TOTK_CLOUD_SAVE_FOLDER`, or `TOTK_CLOUD_SAVE_DIR=0` for off.
     func cloudEnvironment(for game: Game) -> [String: String] {
+        if let mng = game.mng {
+            guard mng.totkRuntime else { return [:] }
+            switch cloudMode(for: game) {
+            case .on(let folder): return [MacNativeGame.cloudFolderEnv: folder]
+            case .off: return [MacNativeGame.cloudDirEnv: "0"]
+            case .untouched: return [:]
+            }
+        }
         switch cloudMode(for: game) {
-        case .on(let folder): ["DM_SAVE_SYNC": folder]
-        case .off: ["DM_SAVE_SYNC": "0"]
-        case .untouched: [:]
+        case .on(let folder): return ["DM_SAVE_SYNC": folder]
+        case .off: return ["DM_SAVE_SYNC": "0"]
+        case .untouched: return [:]
         }
     }
 
-    /// The game's `cloudSaves.folder` preference (nil when it has none).
-    static func gameCloudFolder(_ game: Game) -> String? {
-        let s = UserDefaults(suiteName: game.bundleID)?.string(forKey: Keys.gamePreference)
+    /// The game's `cloudSaves.folder` preference (nil when it has none); a MacNativeGames game's Save Sync folder.
+    static func gameCloudFolder(_ game: Game, macNativeSuite: String = MacNativeGame.syncDefaultsSuite) -> String? {
+        let s = game.mng != nil
+            ? UserDefaults(suiteName: macNativeSuite)?.string(forKey: MacNativeGame.syncDefaultsKey)
+            : UserDefaults(suiteName: game.bundleID)?.string(forKey: Keys.gamePreference)
         return s?.isEmpty == false ? s : nil
     }
+
+    /// Where MacNativeGames games keep their Save Sync folder (a test uses a suite of its own).
+    @ObservationIgnored var macNativeSuite = MacNativeGame.syncDefaultsSuite
 
     /// Writes the game's preference to match this launcher's choice, so a start from Finder or the Dock syncs the same way.
     /// `previous` is what this launcher chose before: a folder it set is removed when its choice becomes "untouched".
     func apply(to game: Game, previous: CloudMode? = nil) {
+        if let mng = game.mng {
+            if mng.totkRuntime { applyMacNativeSync(including: game, previous: previous) }
+            return
+        }
         guard let prefs = UserDefaults(suiteName: game.bundleID) else { return }
         switch cloudMode(for: game) {
         case .on(let folder):
@@ -187,6 +218,24 @@ final class GameDefaults {
     }
 
     func applyAll() { for g in games() { apply(to: g) } }
+
+    /// MacNativeGames games share one Save Sync folder (their menu's choice, read by a start from Finder too): this
+    /// launcher's folder while any of them syncs through it here. One this launcher set goes when none does any more.
+    private func applyMacNativeSync(including game: Game, previous: CloudMode?) {
+        guard let suite = UserDefaults(suiteName: macNativeSuite) else { return }
+        var all = games().filter { $0.mng?.totkRuntime == true }
+        if !all.contains(where: { $0.id == game.id }) { all.append(game) }
+        let wanted = all.lazy.compactMap { g -> String? in if case .on(let f) = self.cloudMode(for: g) { f } else { nil } }.first
+        let current = suite.string(forKey: MacNativeGame.syncDefaultsKey)
+        if let wanted {
+            try? FileManager.default.createDirectory(atPath: wanted, withIntermediateDirectories: true)
+            if current != wanted { suite.set(wanted, forKey: MacNativeGame.syncDefaultsKey) }
+        } else if let current {
+            var mine = [cloudFolder]
+            if case .on(let old)? = previous { mine.append(old) }
+            if mine.contains(current) { suite.removeObject(forKey: MacNativeGame.syncDefaultsKey) }
+        }
+    }
 
     /// The shared switch flipped or the folder moved: every game's preference follows.
     private func cloudChanged(wasOn: Bool, oldFolder: String) {
@@ -227,9 +276,20 @@ final class GameDefaults {
     }
 
     /// `<folder>/<TITLE ID>/save.dmsync`, or `<folder>/save.dmsync` for a folder that is already the game's own.
+    /// A MacNativeGames game: its user's `sync.plist` in the folder, else the nxnative build's `save.dmsync` that its
+    /// next start moves there.
     nonisolated static func cloudSaveFile(folder: String, game: Game) -> String {
-        (folder as NSString).lastPathComponent.uppercased() == game.id
-            ? folder + "/save.dmsync" : folder + "/" + game.id + "/save.dmsync"
+        if let mng = game.mng {
+            if let synced = MacNativeSaves.syncedSave(folder: folder, game: mng) { return synced.path }
+            if let id = mng.titleID { return dmsyncFile(folder: folder, titleID: id) }
+            return (folder as NSString).appendingPathComponent(mng.cloudName)
+        }
+        return dmsyncFile(folder: folder, titleID: game.id)
+    }
+
+    nonisolated static func dmsyncFile(folder: String, titleID: String) -> String {
+        (folder as NSString).lastPathComponent.uppercased() == titleID
+            ? folder + "/save.dmsync" : folder + "/" + titleID + "/save.dmsync"
     }
 
     /// The last `save sync:` line of the game's log, without its prefix (nil when the last session did not sync).

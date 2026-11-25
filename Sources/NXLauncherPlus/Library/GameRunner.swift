@@ -8,14 +8,19 @@ let log = Logger(subsystem: "nxlauncherplus", category: "app")
 /// Starts games through their own `nxnative` (with `--no-launcher`, so the saved choices apply without its settings
 /// window), with the shared defaults and cloud saves in the environment, and tracks them until they exit. A streamed launch also injects NXRemote into the game host so remote
 /// controllers reach it, and keeps the game focused while another app is in front.
+///
+/// A MacNativeGames game is opened as an app (as `open --env TOTK_LANG=ru <app>` would), after its save from the
+/// nxnative build is moved where it now keeps saves (MacNativeSaves). Its process is the game itself.
 @Observable
 @MainActor
 final class GameRunner {
     struct Session: Identifiable {
         let game: Game
-        let process: Process
+        let process: Process?       // nxnative's launcher
+        var pid: pid_t?             // a MacNativeGames game, once it runs
         let remoteSocket: String?
         let started = Date()
+        let token = UUID()
         var id: String { game.id }
         var streamed: Bool { remoteSocket != nil }
     }
@@ -41,8 +46,14 @@ final class GameRunner {
         self.defaults = defaults; self.history = history
         let nc = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.appsChanged &+= 1 }
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+                let quit = note.name == NSWorkspace.didTerminateApplicationNotification
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.appsChanged &+= 1
+                    if quit, let pid, let s = self.sessions.values.first(where: { $0.pid == pid }) { self.ended(s.game) }
+                }
             })
         }
     }
@@ -55,6 +66,7 @@ final class GameRunner {
     @discardableResult
     func launch(_ game: Game, stream: StreamOptions? = nil) throws -> Session {
         if let existing = sessions[game.id] { activate(game); return existing }
+        if game.mng != nil { return launchMacNative(game) }
         let p = Process()
         p.executableURL = game.launcherURL
         p.arguments = ["--no-launcher"]
@@ -91,14 +103,55 @@ final class GameRunner {
         return s
     }
 
+    /// Opens a MacNativeGames game with the shared defaults, its language and cloud saves in the environment, once its
+    /// old saves are where it reads them. Remote controllers do not reach it yet (no NXRemote: its input is its own).
+    private func launchMacNative(_ game: Game) -> Session {
+        var env = defaults.launchEnvironment(for: game)
+        env.merge(defaults.cloudEnvironment(for: game)) { _, new in new }
+        defaults.apply(to: game)
+        let sync: Bool, cloud: String?
+        if case .on(let folder) = defaults.cloudMode(for: game) { sync = true; cloud = folder }
+        else { sync = false; cloud = defaults.cloudFolder.isEmpty ? nil : defaults.cloudFolder }
+        let library = game.bundleURL.deletingLastPathComponent()
+        let session = Session(game: game, process: nil, remoteSocket: nil)
+        sessions[game.id] = session
+        history.started(game)
+        watchStart(game)
+        log.info("starting \(game.name, privacy: .public) (\(game.id, privacy: .public)) with \(env.keys.sorted().joined(separator: " "), privacy: .public)")
+        Task { @MainActor in
+            let note = await Task.detached(priority: .userInitiated) {
+                MacNativeSaves.prepare(game: game, sync: sync, cloud: cloud, library: library)
+            }.value
+            if let note { log.info("\(game.name, privacy: .public) saves: \(note, privacy: .public)") }
+            guard sessions[game.id]?.token == session.token else { return }   // stopped meanwhile
+            let config = NSWorkspace.OpenConfiguration()
+            config.environment = env
+            config.activates = true
+            do {
+                let app = try await NSWorkspace.shared.openApplication(at: game.bundleURL, configuration: config)
+                guard sessions[game.id]?.token == session.token else { return }
+                sessions[game.id]?.pid = app.processIdentifier
+                if app.isTerminated { ended(game) }
+            } catch {
+                log.error("\(game.name, privacy: .public) did not start: \(error.localizedDescription, privacy: .public)")
+                if sessions[game.id]?.token == session.token { ended(game) }
+            }
+        }
+        return session
+    }
+
     func stop(_ game: Game) {
+        if game.mng != nil, hostApp(for: game) == nil, sessions[game.id]?.pid == nil {
+            ended(game)   // still moving saves: it does not start
+            return
+        }
         if let host = hostApp(for: game) {
             host.terminate()
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                 if let host = self?.hostApp(for: game), !host.isTerminated { host.forceTerminate() }
             }
-        } else if let s = sessions[game.id], s.process.isRunning {
-            s.process.terminate()
+        } else if let p = sessions[game.id]?.process, p.isRunning {
+            p.terminate()
         }
     }
 
@@ -106,10 +159,11 @@ final class GameRunner {
         hostApp(for: game)?.activate()
     }
 
-    /// The running game host (dmhost shares the game's bundle identifier).
+    /// The running game host (dmhost shares the game's bundle identifier); a MacNativeGames game's own process.
     func hostApp(for game: Game) -> NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: game.bundleID).first {
-            $0.executableURL?.lastPathComponent == "dmhost" && !$0.isTerminated
+        let executable = game.mng?.executable ?? "dmhost"
+        return NSRunningApplication.runningApplications(withBundleIdentifier: game.bundleID).first {
+            $0.executableURL?.lastPathComponent == executable && !$0.isTerminated
         }
     }
 
@@ -164,7 +218,7 @@ final class GameRunner {
         guard let s = sessions.removeValue(forKey: game.id) else { return }
         history.ended(game, after: Date().timeIntervalSince(s.started))
         if let sock = s.remoteSocket { unlink(sock) }
-        log.info("\(game.name, privacy: .public) exited (\(s.process.terminationStatus))")
+        log.info("\(game.name, privacy: .public) exited (\(s.process.map { "\($0.terminationStatus)" } ?? "app", privacy: .public))")
         onExit?(game)
     }
 
