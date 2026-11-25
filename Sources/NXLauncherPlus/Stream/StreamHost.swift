@@ -77,7 +77,6 @@ final class StreamServer {
         refreshPermissions()
         runner.onExit = { [weak self] game in
             guard let self else { return }
-            defer { self.releaseDisplaysIfUnused() }
             if self.launcherActive, self.launcherGame?.id == game.id {
                 self.launcherGame = nil
                 if self.launcherInGame { self.returnToLauncher() }
@@ -215,13 +214,14 @@ final class StreamServer {
     private func observeConfig() {
         withObservationTracking {
             _ = (config.hostName, config.preferHEVC, config.maxBitrateKbps, config.fullscreenGames, config.offerDesktop,
-                 config.offerLauncher, config.faceButtons)
+                 config.offerLauncher, config.faceButtons, config.virtualDisplay)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 let renamed = self.shared.hostName != self.config.hostName
                 self.syncSettings()
                 self.observeConfig()
+                if !self.config.virtualDisplay { self.releaseDisplaysIfUnused() }
                 if renamed, self.core != nil, !self.isStreaming { self.stop(); self.start() }   // re-advertise under the new name
             }
         }
@@ -462,15 +462,18 @@ final class StreamServer {
                 lastError = "\(game.name) could not be fitted to the stream display: \(error.localizedDescription)"
             }
         }
-        if case .window = target { host.activate() }
+        if case .window = target {
+            // a MacNativeGames game stays in the background (its controller works only while its window never had the
+            // keyboard); raised, since a covered window stops drawing
+            if mng { GameWindowPlacement.raise(pid: pid) } else { host.activate() }
+        }
         let bridge = GameRunner.remoteSocketPath(for: game)
         if let sock = session?.remoteSocket ?? runner.sessions[game.id]?.remoteSocket ?? (GameInputSink.isAlive(bridge) ? bridge : nil) {
             return (target, GameInputSink(socketPath: sock, faceButtons: faceButtons))
         }
         if session?.dsu == true, let dsu = dsuServer {
-            // on the stream display the game never has the keyboard: system-wide keys would reach the Mac's front app
-            let onStreamDisplay: Bool = if case .screen = target { true } else { false }
-            return (target, DSUInputSink(server: dsu, keyboardMouse: onStreamDisplay ? nil : DesktopInputSink(display: CGMainDisplayID())))
+            // the game never has the keyboard: system-wide keys would reach the Mac's front app
+            return (target, DSUInputSink(server: dsu, keyboardMouse: nil))
         }
         // started outside the launcher (or a MacNativeGames game, which has no input bridge): drive it like a desktop app
         lastError = "\(game.name) was started outside NX Launcher+: controllers need it started from the stream."
@@ -508,13 +511,13 @@ final class StreamServer {
         return dsuServer?.endpoint
     }
 
-    /// The stream display goes once no game plays on it (a game left running after its stream keeps it), a few seconds
-    /// after the last one quits, when macOS is done with its windows there.
+    /// The stream display stays while the app runs (see StreamDisplays); it goes when the setting is turned off and no
+    /// game plays on it, a few seconds later, when macOS is done with its windows there.
     private func releaseDisplaysIfUnused() {
         guard displays.gameDisplayID != nil, !runner.sessions.values.contains(where: { $0.screen != nil }) else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
-            guard !runner.sessions.values.contains(where: { $0.screen != nil }) else { return }
+            guard !config.virtualDisplay, !runner.sessions.values.contains(where: { $0.screen != nil }) else { return }
             displays.release()
         }
     }

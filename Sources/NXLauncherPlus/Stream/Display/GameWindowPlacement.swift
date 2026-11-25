@@ -50,6 +50,12 @@ enum GameWindowPlacement {
         throw StreamError("The game's window could not be moved to the stream display")
     }
 
+    /// Brings the game's window in front of the other windows without making the game the active app.
+    static func raise(pid: pid_t) {
+        guard AXIsProcessTrusted(), let w = standardWindow(pid) else { return }
+        AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+    }
+
     /// Whether the game's window is on `display`.
     static func isOn(_ display: CGDirectDisplayID, pid: pid_t) -> Bool {
         guard let f = windowFrame(pid) else { return false }

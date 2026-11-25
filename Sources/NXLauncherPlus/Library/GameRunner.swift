@@ -125,9 +125,9 @@ final class GameRunner {
     }
 
     /// Opens a MacNativeGames game with the shared defaults, its language and cloud saves in the environment, once its
-    /// old saves are where it reads them. A streamed one gets the client's controller from the DSU server; on a stream
-    /// display it opens in the background and takes controller input there (`TOTK_ASSUME_FOCUS`: it holds only while the
-    /// window never becomes key, so the app must not be activated).
+    /// old saves are where it reads them. A streamed one gets the client's controller from the DSU server and opens in
+    /// the background, taking controller input there (`TOTK_ASSUME_FOCUS`: it holds only while the window never becomes
+    /// key, so the app must not be activated).
     private func launchMacNative(_ game: Game, stream: StreamOptions?) -> Session {
         var env = defaults.launchEnvironment(for: game)
         env.merge(defaults.cloudEnvironment(for: game)) { _, new in new }
@@ -135,7 +135,7 @@ final class GameRunner {
             env["TOTK_DSU"] = dsu
             env["TOTK_DSU_SLOT"] = "0"
         }
-        let background = stream?.screen != nil
+        let background = stream != nil
         if background { env["TOTK_ASSUME_FOCUS"] = "1" }
         // automated tests only: a profile copy and no cloud sync, and the user's saves left alone
         let test = Self.testGameEnvironment

@@ -8,6 +8,10 @@ import CVirtualDisplay
 /// with no monitor has only macOS's stand-in display, and macOS removes the stand-in as soon as any other display
 /// appears: the desktop would move onto the game's display. There a desktop display of the stand-in's size is made
 /// first, and the desktop moves onto it as it was.
+///
+/// The displays are made once and kept while the app runs (a game display taken away and made again soon after was once
+/// refused by macOS, "no displayID available", the first one still online though destroyed; 2026-11-25). If macOS
+/// refuses anyway, a game display of ours it still has online is used as it is.
 @MainActor
 final class StreamDisplays {
     struct Mode: Equatable { var width: Int, height: Int, refresh: Int }
@@ -15,9 +19,13 @@ final class StreamDisplays {
     private var desktop: CGVirtualDisplay?
     private var game: CGVirtualDisplay?
     private var mode: Mode?
+    /// A game display of ours macOS kept online without its owner: used as it is, in its own size.
+    private var leftover: CGDirectDisplayID?
 
     /// The game display, while there is one.
-    var gameDisplayID: CGDirectDisplayID? { game?.displayID }
+    var gameDisplayID: CGDirectDisplayID? { game?.displayID ?? leftover }
+
+    private static let vendor: UInt32 = 0x4E58, product: UInt32 = 0x4C50, gameSerial: UInt32 = 3
 
     /// The game display in `mode` (made, or changed to that mode).
     func gameDisplay(_ mode: Mode) async throws -> CGDirectDisplayID {
@@ -30,6 +38,7 @@ final class StreamDisplays {
             }
             return game.displayID
         }
+        if let leftover, CGDisplayIsOnline(leftover) != 0 { return leftover }
         if desktop == nil, Self.onlyStandIn() {
             let size = CGDisplayBounds(CGMainDisplayID()).size
             let refresh = Int(CGDisplayCopyDisplayMode(CGMainDisplayID())?.refreshRate ?? 60)
@@ -41,7 +50,15 @@ final class StreamDisplays {
         }
         // serial 3: test builds that played games full screen left empty full-screen Spaces with serial 2, and macOS
         // brings a display's Spaces back with it
-        let g = try Self.make(name: "NX Launcher+ Stream", serial: 3, mode)
+        let g: CGVirtualDisplay
+        do {
+            g = try Self.make(name: "NX Launcher+ Stream", serial: Self.gameSerial, mode)
+        } catch {
+            guard let id = Self.onlineGameDisplay() else { throw error }
+            leftover = id
+            log.error("stream display: macOS made none; using the one it kept online, \(id) \(String(describing: CGDisplayBounds(id)), privacy: .public)")
+            return id
+        }
         game = g
         self.mode = mode
         try await Self.waitUntilOnline(g.displayID)
@@ -58,6 +75,17 @@ final class StreamDisplays {
         game = nil
         mode = nil
         desktop = nil
+        leftover = nil
+    }
+
+    /// A game display with our identity that macOS has online, though no object of ours owns it.
+    private static func onlineGameDisplay() -> CGDirectDisplayID? {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var n: UInt32 = 0
+        guard CGGetOnlineDisplayList(16, &ids, &n) == .success else { return nil }
+        return ids[0..<Int(n)].first {
+            CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == product && CGDisplaySerialNumber($0) == gameSerial
+        }
     }
 
     // MARK: making
@@ -69,8 +97,8 @@ final class StreamDisplays {
         d.maxPixelsWide = 7680
         d.maxPixelsHigh = 4320
         d.sizeInMillimeters = CGSize(width: 600, height: 340)   // ~27": macOS picks no HiDPI scaling for it
-        d.vendorID = 0x4E58     // "NX"
-        d.productID = 0x4C50    // "LP"
+        d.vendorID = vendor     // "NX"
+        d.productID = product   // "LP"
         d.serialNum = serial    // the same each time, so macOS keeps the display's arrangement
         d.terminationHandler = { _, _ in log.info("virtual display \(name, privacy: .public) ended") }
         guard let display = CGVirtualDisplay(descriptor: d), display.apply(settings(mode)) else {
