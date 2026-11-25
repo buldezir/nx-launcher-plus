@@ -359,3 +359,29 @@ func realCloudFolderDryRun() throws {
     #expect(gone.shaderChoiceFile == gone.dataFolder.appendingPathComponent(".shader-list-contribution.txt.upload"))
     #expect(try game("Unknown", folder: folder.path).shaderChoiceFile == nil)
 }
+
+@Test func streamCanvasIsTheClosestBuiltOne() throws {
+    _ = testRoot
+    let work = try temp("mng-work")
+    let out = work.appendingPathComponent("totk/extracted/v143/romfs-patches-out")
+    for name in ["2560x1440-scene-2560x1440", "3840x2160-scene-3840x2160", "3840x2160-scene-1920x1080", "1920x1080-scene-2560x1440"] {
+        try FileManager.default.createDirectory(at: out.appendingPathComponent(name), withIntermediateDirectories: true)
+    }
+    let app = try temp("mng-app").appendingPathComponent("TOTK.app")
+    try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/Resources/totk"), withIntermediateDirectories: true)
+    try Data("#!/bin/sh\n".utf8).write(to: app.appendingPathComponent("Contents/MacOS/TOTK"))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: app.appendingPathComponent("Contents/MacOS/TOTK").path)
+    let game = try #require(MacNativeGame(bundleURL: app, plist: ["CFBundleIdentifier": "org.macnativegames.totk",
+                                                                  "CFBundleExecutable": "TOTK", "MNGWorkFolder": work.path]))
+    #expect(game.builtCanvases.map(\.height) == [1080, 1440, 2160])   // only canvas-sized scenes count
+    #expect(game.streamCanvas(forClientHeight: 720)! == (1920, 1080))
+    #expect(game.streamCanvas(forClientHeight: 1080)! == (1920, 1080))
+    #expect(game.streamCanvas(forClientHeight: 1200)! == (2560, 1440))
+    #expect(game.streamCanvas(forClientHeight: 1440)! == (2560, 1440))
+    #expect(game.streamCanvas(forClientHeight: 2880)! == (3840, 2160))
+    // no overlays: the game keeps its own choice
+    let bare = try #require(MacNativeGame(bundleURL: app, plist: ["CFBundleIdentifier": "org.macnativegames.totk",
+                                                                  "CFBundleExecutable": "TOTK", "MNGWorkFolder": try temp("empty").path]))
+    #expect(bare.streamCanvas(forClientHeight: 1440) == nil)
+}

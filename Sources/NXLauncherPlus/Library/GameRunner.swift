@@ -40,6 +40,8 @@ final class GameRunner {
         var screen: CGDirectDisplayID? = nil
         /// The DSU server ("host:port") a MacNativeGames game reads its controller from.
         var dsu: String? = nil
+        /// The client's picture height: a MacNativeGames game starts at the built canvas closest to it.
+        var clientHeight: Int? = nil
     }
 
     private(set) var sessions: [String: Session] = [:]
@@ -134,6 +136,10 @@ final class GameRunner {
         if let dsu = stream?.dsu {
             env["TOTK_DSU"] = dsu
             env["TOTK_DSU_SLOT"] = "0"
+        }
+        // the game's resolution follows the client for this launch; the player's saved choice stays for playing on the Mac
+        if let height = stream?.clientHeight, let mng = game.mng, let canvas = mng.streamCanvas(forClientHeight: height) {
+            env["TOTK_OUTPUT_RES"] = "\(canvas.width)x\(canvas.height)"
         }
         let background = stream != nil
         if background { env["TOTK_ASSUME_FOCUS"] = "1" }

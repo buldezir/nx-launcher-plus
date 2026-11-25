@@ -19,6 +19,9 @@ struct MacNativeGame: Hashable, Sendable {
     /// Where the game keeps its shader contribution list (Info.plist MNGContributionFolder, the project folder it was
     /// built from).
     let contributionFolder: String?
+    /// The folder NX2Apple built the app in (Info.plist MNGWorkFolder, `<library>/<TITLE ID>_build`), which keeps the
+    /// game's resolution overlays.
+    let workFolder: String?
 
     static let launcherBundleID = "org.macnativegames.launcher"   // the MNG Launcher app itself, not a game
 
@@ -45,6 +48,7 @@ struct MacNativeGame: Hashable, Sendable {
         totkRuntime = FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Resources/totk").path)
         titleID = Self.titleID(plist: plist, executable: exe)
         contributionFolder = plist["MNGContributionFolder"] as? String
+        workFolder = plist["MNGWorkFolder"] as? String
         cloudName = Self.cloudNames[exe] ?? (plist["CFBundleName"] as? String) ?? exe
     }
 
@@ -578,5 +582,37 @@ extension MacNativeGame {
             log.error("\(executable, privacy: .public): cannot answer the shader question: \(error.localizedDescription, privacy: .public)")
             return false
         }
+    }
+}
+
+// MARK: - resolution for a stream
+
+extension MacNativeGame {
+    /// The canvas sizes the build carries: 1080p, the game's own, and every `<W>x<H>-scene-<W>x<H>` resolution overlay
+    /// build_app.py made (`<work folder>/totk/extracted/<version>/romfs-patches-out`: 2K, and 4K and 5K on a Mac with the
+    /// memory for them), which the game needs to start at that canvas (game_patches_v143.c runtime_output_res).
+    var builtCanvases: [(width: Int, height: Int)] {
+        var sizes: Set<[Int]> = [[1920, 1080]]
+        guard let work = workFolder else { return [(1920, 1080)] }
+        let fm = FileManager.default
+        let extracted = URL(fileURLWithPath: work).appendingPathComponent("totk/extracted")
+        for version in (try? fm.contentsOfDirectory(atPath: extracted.path)) ?? [] {
+            let out = extracted.appendingPathComponent(version).appendingPathComponent("romfs-patches-out")
+            for name in (try? fm.contentsOfDirectory(atPath: out.path)) ?? [] {
+                let parts = name.components(separatedBy: "-scene-")
+                guard parts.count == 2, parts[0] == parts[1] else { continue }
+                let wh = parts[0].split(separator: "x").compactMap { Int($0) }
+                if wh.count == 2 { sizes.insert(wh) }
+            }
+        }
+        return sizes.map { ($0[0], $0[1]) }.sorted { $0.height < $1.height }
+    }
+
+    /// The canvas for a client `height` pixels tall: the smallest built one at least that tall (a 720p client gets 1080p,
+    /// scaled down), else the largest. Nil when the build has no overlays (then the game keeps its own choice).
+    func streamCanvas(forClientHeight height: Int) -> (width: Int, height: Int)? {
+        let canvases = builtCanvases
+        guard totkRuntime, canvases.count > 1 else { return nil }
+        return canvases.first { $0.height >= height } ?? canvases.last
     }
 }
