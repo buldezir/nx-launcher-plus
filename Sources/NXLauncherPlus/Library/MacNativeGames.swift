@@ -16,6 +16,9 @@ struct MacNativeGame: Hashable, Sendable {
     let cloudName: String
     /// Built from the Tears of the Kingdom runtime: `TOTK_LANG`, the settings files and the save sync below apply.
     let totkRuntime: Bool
+    /// Where the game keeps its shader contribution list (Info.plist MNGContributionFolder, the project folder it was
+    /// built from).
+    let contributionFolder: String?
 
     static let launcherBundleID = "org.macnativegames.launcher"   // the MNG Launcher app itself, not a game
 
@@ -41,6 +44,7 @@ struct MacNativeGame: Hashable, Sendable {
         executable = exe
         totkRuntime = FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Resources/totk").path)
         titleID = Self.titleID(plist: plist, executable: exe)
+        contributionFolder = plist["MNGContributionFolder"] as? String
         cloudName = Self.cloudNames[exe] ?? (plist["CFBundleName"] as? String) ?? exe
     }
 
@@ -529,4 +533,50 @@ private extension Data {
     func u16(at i: Int) -> UInt16 { withUnsafeBytes { UInt16(littleEndian: $0.loadUnaligned(fromByteOffset: i, as: UInt16.self)) } }
     func u32(at i: Int) -> UInt32 { withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: i, as: UInt32.self)) } }
     func u64(at i: Int) -> UInt64 { withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(fromByteOffset: i, as: UInt64.self)) } }
+}
+
+// MARK: - the shader contribution question
+
+extension MacNativeGame {
+    /// The contribution list's name per GAME_FOLDER (app/launcher.m contrib_file: Tears of the Kingdom's without a suffix,
+    /// Breath of the Wild's -botw, every other game's -<TOTK_GAME_DIR>, game_version.h).
+    private static let contributionLists = [
+        "TOTK": "shader-list-contribution.txt", "BotW": "shader-list-contribution-botw.txt",
+        "Bananza": "shader-list-contribution-dkb.txt", "Pokopia": "shader-list-contribution-pkp.txt",
+        "OcarinaOfTime": "shader-list-contribution-oot.txt",
+    ]
+
+    /// Where the game keeps its answer to "contribute shaders?" (`auto` or `off`, totk_contrib_upload.h
+    /// totk_inbox_choice): `.<list>.upload` beside its contribution list, which is in the contribution folder while that
+    /// folder's parent exists, else in the game's data folder. Nil for a game whose list name is not known.
+    var shaderChoiceFile: URL? {
+        let list: URL
+        if let folder = contributionFolder, !folder.isEmpty,
+           FileManager.default.fileExists(atPath: (folder as NSString).deletingLastPathComponent) {
+            guard let name = Self.contributionLists[executable] else { return nil }
+            list = URL(fileURLWithPath: folder).appendingPathComponent(name)
+        } else {
+            list = dataFolder.appendingPathComponent("shader-list-contribution.txt")
+        }
+        return list.deletingLastPathComponent().appendingPathComponent(".\(list.lastPathComponent).upload")
+    }
+
+    /// The game asks once, before its first start, whether to contribute shaders, in a dialog on the Mac's screen that
+    /// holds the game back until someone answers (on a stream, nobody sees it). Answered here as "Don't contribute"
+    /// when it has no answer yet; the game's Settings turn contributing on. An answer already given stays.
+    @discardableResult
+    func declineShaderContributionIfUnasked() -> Bool {
+        guard totkRuntime || Self.contributionLists[executable] != nil, let file = shaderChoiceFile else { return false }
+        let current = (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current != "auto", current != "off" else { return false }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "off\n".write(to: file, atomically: true, encoding: .utf8)
+            log.info("\(executable, privacy: .public): shader contribution question answered \"Don't contribute\" (\(file.path, privacy: .public))")
+            return true
+        } catch {
+            log.error("\(executable, privacy: .public): cannot answer the shader question: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
 }

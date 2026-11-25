@@ -331,3 +331,31 @@ func realCloudFolderDryRun() throws {
     }
     try? FileManager.default.removeItem(at: mng.dataFolder)
 }
+
+@Test func shaderQuestionIsAnsweredOnceWhereTheGameReadsIt() throws {
+    _ = testRoot
+    let projects = try temp("mng-project")
+    let folder = projects.appendingPathComponent("shader-list-contribution")
+    func game(_ exe: String, folder: String?) throws -> MacNativeGame {
+        let app = try temp("mng-app").appendingPathComponent("\(exe).app")
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        let binary = app.appendingPathComponent("Contents/MacOS/\(exe)")
+        try Data("#!/bin/sh\n".utf8).write(to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+        var plist: [String: Any] = ["CFBundleIdentifier": "org.macnativegames.\(exe.lowercased())", "CFBundleExecutable": exe]
+        if let folder { plist["MNGContributionFolder"] = folder }
+        return try #require(MacNativeGame(bundleURL: app, plist: plist))
+    }
+    let totk = try game("TOTK", folder: folder.path)
+    #expect(totk.shaderChoiceFile == folder.appendingPathComponent(".shader-list-contribution.txt.upload"))
+    #expect(totk.declineShaderContributionIfUnasked())
+    #expect(try String(contentsOf: folder.appendingPathComponent(".shader-list-contribution.txt.upload"), encoding: .utf8) == "off\n")
+    // an answer given stays, "auto" too
+    try "auto\n".write(to: folder.appendingPathComponent(".shader-list-contribution-oot.txt.upload"), atomically: true, encoding: .utf8)
+    #expect(!(try game("OcarinaOfTime", folder: folder.path)).declineShaderContributionIfUnasked())
+    #expect(try String(contentsOf: folder.appendingPathComponent(".shader-list-contribution-oot.txt.upload"), encoding: .utf8) == "auto\n")
+    // without the project folder the list is in the game's data folder; a game whose list name is unknown is left alone
+    let gone = try game("Bananza", folder: "/nonexistent-\(UUID().uuidString)/shader-list-contribution")
+    #expect(gone.shaderChoiceFile == gone.dataFolder.appendingPathComponent(".shader-list-contribution.txt.upload"))
+    #expect(try game("Unknown", folder: folder.path).shaderChoiceFile == nil)
+}

@@ -151,6 +151,7 @@ final class GameRunner {
         watchStart(game, background: background)
         log.info("starting \(game.name, privacy: .public) (\(game.id, privacy: .public)) with \(env.keys.sorted().joined(separator: " "), privacy: .public)")
         Task { @MainActor in
+            if let mng = game.mng { await Task.detached { mng.declineShaderContributionIfUnasked() }.value }
             let note = test.isEmpty ? await Task.detached(priority: .userInitiated) {
                 MacNativeSaves.prepare(game: game, sync: sync, cloud: cloud, library: library)
             }.value : "test environment, saves left alone"
