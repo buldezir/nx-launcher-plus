@@ -3,6 +3,11 @@ import Security
 
 /// The host's long-lived RSA-2048 key and self-signed certificate (GameStream pairs against it and TLS on 47984 uses it),
 /// plus its unique ID. Generated once with the system's openssl into Application Support.
+///
+/// The certificate is X.509 v3. The system's LibreSSL made v1 without extensions (until 2026-11-25), and clients on
+/// rustls/webpki (Nightjar 6.4) cannot parse v1: they drop the TLS step of pairing ("certificate unknown") and unpair.
+/// A v1 certificate is replaced once at start (the old files kept beside it as `*.v1`); paired clients pin the
+/// certificate, so they pair again. The unique ID stays, so they still know the host.
 final class ServerIdentity: @unchecked Sendable {
     let uniqueID: String
     let certPEM: String
@@ -27,9 +32,21 @@ final class ServerIdentity: @unchecked Sendable {
         let p12URL = dir.appendingPathComponent("host.p12")
         let idURL = dir.appendingPathComponent("uniqueid")
         let fm = FileManager.default
+        if let pem = try? String(contentsOf: certURL, encoding: .utf8), let der = PEM.der(from: pem), DER.certificateVersion(der) == 1 {
+            for url in [keyURL, certURL, p12URL] where fm.fileExists(atPath: url.path) {
+                let old = url.deletingPathExtension().appendingPathExtension("v1." + url.pathExtension)
+                try? fm.removeItem(at: old)
+                try fm.moveItem(at: url, to: old)
+            }
+            log.info("host certificate was X.509 v1; making a v3 one (paired clients pair again)")
+        }
         if !fm.fileExists(atPath: p12URL.path) || !fm.fileExists(atPath: certURL.path) {
             try run("/usr/bin/openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "7300",
-                                         "-subj", "/CN=Sunshine Gamestream Host", "-keyout", keyURL.path, "-out", certURL.path])
+                                         "-subj", "/CN=Sunshine Gamestream Host",
+                                         "-addext", "basicConstraints=critical,CA:FALSE",
+                                         "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
+                                         "-addext", "extendedKeyUsage=serverAuth,clientAuth",
+                                         "-keyout", keyURL.path, "-out", certURL.path])
             try run("/usr/bin/openssl", ["pkcs12", "-export", "-inkey", keyURL.path, "-in", certURL.path, "-out", p12URL.path,
                                          "-passout", "pass:\(p12Password)", "-name", "NX Launcher+ host"])
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
@@ -113,6 +130,16 @@ enum DER {
         }
         guard p + len <= d.count else { return nil }
         return (tag, len, p)
+    }
+
+    /// The X.509 version (1 or 3): v1 leaves out the TBSCertificate's `[0]` version field.
+    static func certificateVersion(_ data: Data) -> Int? {
+        let d = [UInt8](data)
+        guard let cert = header(d, 0), cert.tag == 0x30, let tbs = header(d, cert.body), tbs.tag == 0x30,
+              let first = header(d, tbs.body) else { return nil }
+        guard first.tag == 0xA0 else { return 1 }
+        guard let v = header(d, first.body), v.tag == 0x02, v.len == 1 else { return nil }
+        return Int(d[v.body]) + 1
     }
 
     static func certificateSignature(_ data: Data) -> Data? {
