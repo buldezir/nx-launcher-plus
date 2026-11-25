@@ -16,6 +16,7 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     typealias AudioHandler = @Sendable (CMSampleBuffer) -> Void
 
     private var stream: SCStream?
+    private var config: SCStreamConfiguration?
     private let lock = NSLock()
     /// The captured window and the state its filter was made for (nil while capturing a display).
     private var watched: (id: CGWindowID, state: WindowState)?
@@ -46,7 +47,7 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         cfg.scalesToFit = true
         cfg.preservesAspectRatio = true
         cfg.backgroundColor = .black
-        cfg.showsCursor = false
+        cfg.showsCursor = Self.showsCursor(target)
         cfg.queueDepth = 4
         cfg.capturesAudio = true
         cfg.sampleRate = 48000
@@ -59,6 +60,7 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         try await s.startCapture()
         stream = s
+        config = cfg
         watch(window)
     }
 
@@ -66,7 +68,18 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     func retarget(_ target: CaptureTarget, timeout: TimeInterval = 20) async throws {
         let (filter, window) = try await Self.filter(for: target, timeout: timeout)
         try await stream?.updateContentFilter(filter)
+        if let cfg = config, cfg.showsCursor != Self.showsCursor(target) {
+            cfg.showsCursor = Self.showsCursor(target)
+            try await stream?.updateConfiguration(cfg)
+        }
         watch(window)
+    }
+
+    /// The desktop shows the pointer, which the client's mouse moves. Games and the launcher draw their own (or none), and
+    /// the Mac's arrow would sit on top of their picture.
+    static func showsCursor(_ target: CaptureTarget) -> Bool {
+        if case .display = target { return true }
+        return false
     }
 
     /// A game's window changes size after the filter is made (it opens as a window, then goes full screen), and the
@@ -157,6 +170,7 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         watcher?.cancel(); watcher = nil
         guard let s = stream else { return }
         stream = nil
+        config = nil
         try? await s.stopCapture()
     }
 

@@ -143,3 +143,9 @@ private final class Capture: InputSink, @unchecked Sendable {
     SettingRows.row(r, id: "y", section: "", value: "0.0", allowGameDefault: true) { gain.append($0) }.step?(-1, false)
     #expect(gain == ["1.0", nil])       // from "Game default" to the game's default; below the minimum back to "Game default"
 }
+
+@Test func onlyTheDesktopStreamShowsThePointer() {
+    #expect(CaptureSource.showsCursor(.display(1)))
+    #expect(!CaptureSource.showsCursor(.window(pid: 1)))
+    #expect(!CaptureSource.showsCursor(.windowID(1)))
+}
