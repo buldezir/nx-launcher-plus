@@ -168,20 +168,25 @@ final class DSUServer: @unchecked Sendable {
     private static func u32(_ p: [UInt8], _ o: Int) -> UInt32 { UInt32(p[o]) | UInt32(p[o + 1]) << 8 | UInt32(p[o + 2]) << 16 | UInt32(p[o + 3]) << 24 }
 }
 
-/// A streamed MacNativeGames game's controller: the client's first controller goes to the game's DSU pad. The game
-/// maps it like a controller of its own (face buttons by position, so the right one is Switch A). Keyboard and mouse go
+/// A streamed MacNativeGames game's controller: the client's first controller goes to the game's DSU pad. The game reads
+/// a DSU pad's face buttons by position (the right one is Switch A) whatever its own controller settings say, so the
+/// stream's face-button setting is applied here: by label, Xbox A goes to the right button and is Switch A, as in the
+/// nxnative path (GameInputSink). Nintendo controllers are always by position. Keyboard and mouse go
 /// to `keyboardMouse` when there is one (a game on the Mac's own screen, in front), else nowhere: a game on the stream
 /// display never has the keyboard, and system-wide keys would land in whatever app is in front.
 final class DSUInputSink: InputSink, @unchecked Sendable {
     private let server: DSUServer
     private let keyboardMouse: InputSink?
+    private let layout: FaceButtonLayout
     private let lock = NSLock()
     private var player: Int?
     private var acc: SIMD3<Float>?, rot: SIMD3<Float>?
+    private var kinds: [Int: ControllerInfo.Kind] = [:]
 
-    init(server: DSUServer, keyboardMouse: InputSink?) {
+    init(server: DSUServer, keyboardMouse: InputSink?, faceButtons: FaceButtonLayout = .position) {
         self.server = server
         self.keyboardMouse = keyboardMouse
+        self.layout = faceButtons
     }
 
     func handle(_ input: RemoteInput) {
@@ -189,11 +194,11 @@ final class DSUInputSink: InputSink, @unchecked Sendable {
         case .gamepad(let s):
             // the lowest connected controller is the game's; the next one takes over when it goes away
             let first = (0..<16).first { s.activeMask & (1 << $0) != 0 }
-            let mine = lock.withLock { () -> Bool in
+            let (mine, byPosition) = lock.withLock { () -> (Bool, Bool) in
                 if first != player { player = first; acc = nil; rot = nil }
-                return s.index == first
+                return (s.index == first, layout == .position || kinds[s.index] == .nintendo)
             }
-            if mine { server.update(Self.pad(s)) } else if first == nil { server.clear() }
+            if mine { server.update(Self.pad(s, byPosition: byPosition)) } else if first == nil { server.clear() }
         case .motion(let index, let sensor, let x, let y, let z):
             let m = lock.withLock { () -> DSUServer.Motion? in
                 guard index == player else { return nil }
@@ -204,8 +209,8 @@ final class DSUInputSink: InputSink, @unchecked Sendable {
                 return Self.motion(acc: acc ?? SIMD3(0, 0, -1), rot: rot ?? .zero)
             }
             if let m { server.update(m) }
-        case .gamepadArrival:
-            break
+        case .gamepadArrival(let info):
+            lock.withLock { kinds[info.index] = info.kind }
         case .key, .text, .mouseMove, .mouseAbsolute, .mouseButton, .scroll, .touch:
             keyboardMouse?.handle(input)
         }
@@ -218,16 +223,20 @@ final class DSUInputSink: InputSink, @unchecked Sendable {
     }
 
     /// Moonlight's controller (XInput layout, sticks ±32767 with y up) as a DSU pad (DualShock 4 layout, sticks 0-255
-    /// with 255 up).
-    static func pad(_ s: GamepadState) -> DSUServer.Pad {
+    /// with 255 up). DSU face bits are positions: north 0x80, east 0x40, south 0x20, west 0x10.
+    static func pad(_ s: GamepadState, byPosition: Bool = true) -> DSUServer.Pad {
         let f = s.buttons
         func bit(_ flag: UInt32, _ v: UInt8) -> UInt8 { f & flag != 0 ? v : 0 }
         func stick(_ v: Int16) -> UInt8 { UInt8(clamping: 128 + Int(v) / 256) }
         var p = DSUServer.Pad()
         p.buttons1 = bit(MLButton.left, 0x80) | bit(MLButton.down, 0x40) | bit(MLButton.right, 0x20) | bit(MLButton.up, 0x10)
             | bit(MLButton.play, 0x08) | bit(MLButton.rsClick, 0x04) | bit(MLButton.lsClick, 0x02) | bit(MLButton.back, 0x01)
-        p.buttons2 = bit(MLButton.y, 0x80) | bit(MLButton.b, 0x40) | bit(MLButton.a, 0x20) | bit(MLButton.x, 0x10)
-            | bit(MLButton.rb, 0x08) | bit(MLButton.lb, 0x04)
+        // by position each button keeps its place (Xbox A, at the bottom, is Switch B); by label each goes where the
+        // Switch button of its name is (A right, B bottom, X top, Y left)
+        let face = byPosition
+            ? bit(MLButton.y, 0x80) | bit(MLButton.b, 0x40) | bit(MLButton.a, 0x20) | bit(MLButton.x, 0x10)
+            : bit(MLButton.x, 0x80) | bit(MLButton.a, 0x40) | bit(MLButton.b, 0x20) | bit(MLButton.y, 0x10)
+        p.buttons2 = face | bit(MLButton.rb, 0x08) | bit(MLButton.lb, 0x04)
             | (s.rightTrigger > 40 ? 0x02 : 0) | (s.leftTrigger > 40 ? 0x01 : 0)
         p.home = bit(MLButton.special, 1)
         p.touchClick = bit(MLButton.touchpad, 1)

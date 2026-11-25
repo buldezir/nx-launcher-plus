@@ -473,7 +473,7 @@ final class StreamServer {
         }
         if session?.dsu == true, let dsu = dsuServer {
             // the game never has the keyboard: system-wide keys would reach the Mac's front app
-            return (target, DSUInputSink(server: dsu, keyboardMouse: nil))
+            return (target, DSUInputSink(server: dsu, keyboardMouse: nil, faceButtons: faceButtons))
         }
         // started outside the launcher (or a MacNativeGames game, which has no input bridge): drive it like a desktop app
         lastError = "\(game.name) was started outside NX Launcher+: controllers need it started from the stream."

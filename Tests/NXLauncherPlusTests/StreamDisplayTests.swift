@@ -43,6 +43,11 @@ private func pad(_ buttons: UInt32 = 0, lx: Int16 = 0, ly: Int16 = 0, lt: UInt8 
     #expect(p.buttons2 == 0x40 | 0x10 | 0x80 | 0x04 | 0x08)
     p = DSUInputSink.pad(pad(lt: 200, rt: 20))
     #expect(p.buttons2 == 0x01 && p.leftTrigger == 200 && p.rightTrigger == 20)   // ZL past the threshold, ZR not yet
+    // by label: Xbox A to the right (Switch A), B to the bottom, X to the top, Y to the left
+    p = DSUInputSink.pad(pad(MLButton.a), byPosition: false)
+    #expect(p.buttons2 == 0x40)
+    p = DSUInputSink.pad(pad(MLButton.b | MLButton.x | MLButton.y), byPosition: false)
+    #expect(p.buttons2 == 0x20 | 0x80 | 0x10)
     p = DSUInputSink.pad(pad(lx: -32768, ly: 32767))
     #expect(p.lx == 0 && p.ly == 255 && p.rx == 128)                              // left, and up is 255 (forward)
 }
