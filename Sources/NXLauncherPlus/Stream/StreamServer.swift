@@ -12,6 +12,8 @@ final class StreamConfig {
     var preferHEVC: Bool { didSet { save() } }
     var maxBitrateKbps: Int { didSet { save() } }
     var fullscreenGames: Bool { didSet { save() } }
+    /// Games the stream starts play on a virtual display of their own, not on the Mac's screen.
+    var virtualDisplay: Bool { didSet { save() } }
     var offerDesktop: Bool { didSet { save() } }
     var offerLauncher: Bool { didSet { save() } }
     var faceButtons: FaceButtonLayout { didSet { save() } }
@@ -22,6 +24,7 @@ final class StreamConfig {
         preferHEVC = d.object(forKey: "stream.preferHEVC") as? Bool ?? true
         maxBitrateKbps = d.object(forKey: "stream.maxBitrateKbps") as? Int ?? 80_000
         fullscreenGames = d.object(forKey: "stream.fullscreenGames") as? Bool ?? true
+        virtualDisplay = d.object(forKey: "stream.virtualDisplay") as? Bool ?? true
         offerDesktop = d.object(forKey: "stream.offerDesktop") as? Bool ?? true
         offerLauncher = d.object(forKey: "stream.offerLauncher") as? Bool ?? true
         faceButtons = d.string(forKey: "stream.faceButtons").flatMap(FaceButtonLayout.init(rawValue:)) ?? .position
@@ -33,6 +36,7 @@ final class StreamConfig {
         d.set(preferHEVC, forKey: "stream.preferHEVC")
         d.set(maxBitrateKbps, forKey: "stream.maxBitrateKbps")
         d.set(fullscreenGames, forKey: "stream.fullscreenGames")
+        d.set(virtualDisplay, forKey: "stream.virtualDisplay")
         d.set(offerDesktop, forKey: "stream.offerDesktop")
         d.set(offerLauncher, forKey: "stream.offerLauncher")
         d.set(faceButtons.rawValue, forKey: "stream.faceButtons")
@@ -66,7 +70,7 @@ enum StreamPermission: CaseIterable, Hashable {
     var why: String {
         switch self {
         case .screenRecording: return "Needed to capture the game's picture and sound."
-        case .accessibility: return "Needed for keyboard and mouse when streaming the desktop (games get input directly)."
+        case .accessibility: return "Needed for keyboard and mouse when streaming the desktop, and to put MacNativeGames games on the stream display."
         }
     }
 

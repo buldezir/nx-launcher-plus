@@ -32,9 +32,15 @@ let package = Package(
             name: "NXRemote",
             path: "Sources/NXRemote"
         ),
+        // Declarations of CoreGraphics' virtual display classes, for the displays streamed games play on
+        .target(
+            name: "CVirtualDisplay",
+            path: "Sources/CVirtualDisplay",
+            linkerSettings: [.linkedFramework("CoreGraphics")]
+        ),
         .executableTarget(
             name: "NXLauncherPlus",
-            dependencies: ["CEnet", "CNanors"],
+            dependencies: ["CEnet", "CNanors", "CVirtualDisplay"],
             path: "Sources/NXLauncherPlus",
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [

@@ -62,6 +62,11 @@ final class StreamServer {
     @ObservationIgnored private var pairingPanel: NSPanel?
     @ObservationIgnored private var permissionTimer: Timer?
     @ObservationIgnored private var runningApp: String?
+    /// The displays streamed games play on, and the DSU server MacNativeGames games read the controller from.
+    @ObservationIgnored private let displays = StreamDisplays()
+    @ObservationIgnored private var dsuServer: DSUServer?
+    /// The client's picture, from the last launch or resume: a stream display is made this size.
+    @ObservationIgnored private var clientMode = StreamDisplays.Mode(width: 1920, height: 1080, refresh: 60)
 
     init(library: GameLibrary, runner: GameRunner) {
         self.library = library
@@ -72,6 +77,7 @@ final class StreamServer {
         refreshPermissions()
         runner.onExit = { [weak self] game in
             guard let self else { return }
+            defer { self.releaseDisplaysIfUnused() }
             if self.launcherActive, self.launcherGame?.id == game.id {
                 self.launcherGame = nil
                 if self.launcherInGame { self.returnToLauncher() }
@@ -272,6 +278,9 @@ final class StreamServer {
     }
 
     private func startApp(_ app: StreamApp, params: LaunchParams, fullscreen: Bool, faceButtons: FaceButtonLayout) async throws -> (CaptureTarget, InputSink) {
+        if params.width > 0, params.height > 0 {
+            clientMode = StreamDisplays.Mode(width: params.width, height: params.height, refresh: max(60, params.fps))
+        }
         switch app.kind {
         case .desktop:
             if !AXIsProcessTrusted() { lastError = "Allow Accessibility for keyboard and mouse on the desktop." }
@@ -427,23 +436,87 @@ final class StreamServer {
 
     // MARK: games
 
+    /// Starts the game for the stream (or finds it running) and says what to capture and where input goes. A game the
+    /// stream starts plays on the stream display when that is on: nxnative opens there (`DM_SCREEN`), a MacNativeGames
+    /// window is moved there, and either fills it as a plain window. A game started outside the stream stays where it
+    /// is, on the Mac's screen.
     private func startGame(_ game: Game, fullscreen: Bool, faceButtons: FaceButtonLayout) async throws -> (CaptureTarget, InputSink) {
         var session = runner.sessions[game.id]
+        let mng = game.mng != nil
         if session == nil && runner.hostApp(for: game) == nil {
-            session = try runner.launch(game, stream: .init(fullscreen: fullscreen))
+            let screen = await streamDisplay(for: game)
+            session = try runner.launch(game, stream: .init(fullscreen: fullscreen, screen: screen, dsu: mng ? dsuEndpoint() : nil))
+        } else if session?.screen != nil {
+            _ = await streamDisplay(for: game)   // the client's size may differ from the last stream's
         }
         // dmhost comes a moment after nxnative; a new build's first start waits for macOS to verify it
         let host = try await runner.waitUntilOnScreen(game)
-        host.activate()
+        let pid = host.processIdentifier
+        var target = CaptureTarget.window(pid: pid)
+        if let screen = session?.screen, displays.gameDisplayID == screen {
+            do {
+                try await GameWindowPlacement.fill(pid: pid, display: screen)
+                target = .screen(screen, pid: pid, titleBar: GameWindowPlacement.titleBar)
+            } catch {
+                log.error("\(game.name, privacy: .public): \(error.localizedDescription, privacy: .public); capturing its window")
+                lastError = "\(game.name) could not be fitted to the stream display: \(error.localizedDescription)"
+            }
+        }
+        if case .window = target { host.activate() }
         let bridge = GameRunner.remoteSocketPath(for: game)
         if let sock = session?.remoteSocket ?? runner.sessions[game.id]?.remoteSocket ?? (GameInputSink.isAlive(bridge) ? bridge : nil) {
-            return (.window(pid: host.processIdentifier), GameInputSink(socketPath: sock, faceButtons: faceButtons))
+            return (target, GameInputSink(socketPath: sock, faceButtons: faceButtons))
+        }
+        if session?.dsu == true, let dsu = dsuServer {
+            // on the stream display the game never has the keyboard: system-wide keys would reach the Mac's front app
+            let onStreamDisplay: Bool = if case .screen = target { true } else { false }
+            return (target, DSUInputSink(server: dsu, keyboardMouse: onStreamDisplay ? nil : DesktopInputSink(display: CGMainDisplayID())))
         }
         // started outside the launcher (or a MacNativeGames game, which has no input bridge): drive it like a desktop app
-        lastError = game.mng != nil
-            ? "\(game.name) is a MacNativeGames build: the client's keyboard and mouse reach it, its controllers not yet."
-            : "\(game.name) was started outside NX Launcher+: controllers need it started from the stream."
-        return (.window(pid: host.processIdentifier), DesktopInputSink(display: CGMainDisplayID()))
+        lastError = "\(game.name) was started outside NX Launcher+: controllers need it started from the stream."
+        return (target, DesktopInputSink(display: CGMainDisplayID()))
+    }
+
+    /// The stream display for a game the stream starts, sized so the game fills the client's picture: the game's window
+    /// fills the space below the menu bar, and its content (below the title bar) has the client's size. Not full screen:
+    /// a full-screen Space still on the display when it goes away is kept by macOS and comes back with the display,
+    /// covering it. Nil (the game opens on the Mac's screen) when the setting is off or the display cannot be had.
+    private func streamDisplay(for game: Game) async -> CGDirectDisplayID? {
+        guard config.virtualDisplay else { return nil }
+        guard AXIsProcessTrusted() else {
+            lastError = "Allow Accessibility so \(game.name) can play on the stream display; it opens on the Mac's screen."
+            return nil
+        }
+        var mode = clientMode
+        (mode.width, mode.height) = GameWindowPlacement.displaySize(forContent: mode.width, mode.height)
+        do {
+            return try await displays.gameDisplay(mode)
+        } catch {
+            log.error("no stream display: \(error.localizedDescription, privacy: .public)")
+            lastError = "\(game.name) opens on the Mac's screen: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    private func dsuEndpoint() -> String? {
+        if dsuServer == nil {
+            do { dsuServer = try DSUServer() } catch {
+                log.error("DSU server: \(error.localizedDescription, privacy: .public)")
+                lastError = "Controllers cannot reach MacNativeGames games: \(error.localizedDescription)"
+            }
+        }
+        return dsuServer?.endpoint
+    }
+
+    /// The stream display goes once no game plays on it (a game left running after its stream keeps it), a few seconds
+    /// after the last one quits, when macOS is done with its windows there.
+    private func releaseDisplaysIfUnused() {
+        guard displays.gameDisplayID != nil, !runner.sessions.values.contains(where: { $0.screen != nil }) else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !runner.sessions.values.contains(where: { $0.screen != nil }) else { return }
+            displays.release()
+        }
     }
 
     private func handle(_ e: StreamEvent) {

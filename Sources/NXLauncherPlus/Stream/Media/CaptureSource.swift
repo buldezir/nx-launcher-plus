@@ -3,11 +3,14 @@ import CoreVideo
 import Foundation
 import ScreenCaptureKit
 
-/// What a stream shows: one game's window (by the host process), one specific window, or a whole display.
+/// What a stream shows: one game's window (by the host process), one specific window, a whole display, or a game alone
+/// on a stream display.
 enum CaptureTarget: Sendable, Equatable {
     case window(pid: pid_t)
     case windowID(CGWindowID)
     case display(CGDirectDisplayID)
+    /// The display showing only the game's windows, cut to its window less its title bar (`titleBar` points).
+    case screen(CGDirectDisplayID, pid: pid_t, titleBar: CGFloat)
 }
 
 /// ScreenCaptureKit capture of a window or display, scaled to the client's size, with that app's audio.
@@ -20,8 +23,11 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     private let lock = NSLock()
     /// The captured window and the state its filter was made for (nil while capturing a display).
     private var watched: (id: CGWindowID, state: WindowState)?
+    private var target: CaptureTarget?
+    /// What a configuration shows when it is not cut to a part of the display.
+    private static let wholeSource = SCStreamConfiguration().sourceRect
 
-    struct WindowState: Equatable { var size: CGSize; var onScreen: Bool }
+    struct WindowState: Equatable { var frame: CGRect; var onScreen: Bool }
     private var watcher: Task<Void, Never>?
     private let videoQueue = DispatchQueue(label: "capture.video", qos: .userInteractive)
     private let audioQueue = DispatchQueue(label: "capture.audio", qos: .userInteractive)
@@ -48,6 +54,7 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         cfg.preservesAspectRatio = true
         cfg.backgroundColor = .black
         cfg.showsCursor = Self.showsCursor(target)
+        cfg.sourceRect = Self.sourceRect(target, window: window?.frame) ?? Self.wholeSource
         cfg.queueDepth = 4
         cfg.capturesAudio = true
         cfg.sampleRate = 48000
@@ -61,18 +68,38 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         try await s.startCapture()
         stream = s
         config = cfg
-        watch(window)
+        watch(window, for: target)
     }
 
     /// Shows another window or display in the running stream (same size, encoder and client).
     func retarget(_ target: CaptureTarget, timeout: TimeInterval = 20) async throws {
         let (filter, window) = try await Self.filter(for: target, timeout: timeout)
         try await stream?.updateContentFilter(filter)
-        if let cfg = config, cfg.showsCursor != Self.showsCursor(target) {
+        let source = Self.sourceRect(target, window: window?.frame) ?? Self.wholeSource
+        if let cfg = config, cfg.showsCursor != Self.showsCursor(target) || cfg.sourceRect != source {
             cfg.showsCursor = Self.showsCursor(target)
+            cfg.sourceRect = source
             try await stream?.updateConfiguration(cfg)
         }
-        watch(window)
+        watch(window, for: target)
+    }
+
+    /// The part of a stream display a `.screen` target shows, in the display's points (origin top left): the game's
+    /// window on it, less the title bar of a window that does not fill the display. Nil: the whole content.
+    static func sourceRect(_ target: CaptureTarget, window: CGRect?) -> CGRect? {
+        guard case .screen(let id, _, let titleBar) = target, let window else { return nil }
+        return sourceRect(window: window, display: CGDisplayBounds(id), titleBar: titleBar)
+    }
+
+    static func sourceRect(window: CGRect, display: CGRect, titleBar: CGFloat) -> CGRect? {
+        var r = window.intersection(display)
+        guard !r.isNull, r.width > 1, r.height > 1 else { return nil }
+        let fills = abs(r.width - display.width) < 1 && abs(r.height - display.height) < 1
+        if titleBar > 0, !fills, r.height > titleBar {
+            r.origin.y += titleBar
+            r.size.height -= titleBar
+        }
+        return r.offsetBy(dx: -display.minX, dy: -display.minY)
     }
 
     /// The desktop shows the pointer, which the client's mouse moves. Games and the launcher draw their own (or none), and
@@ -85,9 +112,12 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     /// A game's window changes size after the filter is made (it opens as a window, then goes full screen), and the
     /// filter has to change with it (`gameFilter`). So the window's size is checked a few times a second, and a new
     /// filter is made when it changes.
-    private func watch(_ window: SCWindow?) {
+    private func watch(_ window: SCWindow?, for target: CaptureTarget) {
         watcher?.cancel()
-        lock.withLock { watched = window.map { ($0.windowID, WindowState(size: $0.frame.size, onScreen: $0.isOnScreen)) } }
+        lock.withLock {
+            self.target = target
+            watched = window.map { ($0.windowID, WindowState(frame: $0.frame, onScreen: $0.isOnScreen)) }
+        }
         guard window != nil else { watcher = nil; return }
         watcher = Task { [weak self] in
             while !Task.isCancelled {
@@ -99,15 +129,47 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
     }
 
     private func refreshIfResized() async {
-        guard let (id, was) = lock.withLock({ watched }), let now = Self.windowState(id), now != was else { return }
+        guard let (id, was) = lock.withLock({ watched }), let target = lock.withLock({ self.target }) else { return }
+        // a game on a stream display that replaced its window: the filter takes the new one
+        if case .screen = target, Self.windowState(id) == nil {
+            guard let (filter, w) = try? await Self.filter(for: target, timeout: 2) else { return }
+            do {
+                try await stream?.updateContentFilter(filter)
+                if let cfg = config {
+                    cfg.sourceRect = Self.sourceRect(target, window: w?.frame) ?? Self.wholeSource
+                    try await stream?.updateConfiguration(cfg)
+                }
+                lock.withLock { watched = w.map { ($0.windowID, WindowState(frame: $0.frame, onScreen: $0.isOnScreen)) } }
+                log.info("capture: followed the game to window \(w?.windowID ?? 0) on the stream display")
+            } catch {
+                log.error("capture: cannot follow the game's new window: \(error.localizedDescription, privacy: .public)")
+            }
+            return
+        }
+        guard let now = Self.windowState(id), now != was else { return }
+        // on a stream display the filter stays (the display with the game's windows): only the part shown follows
+        if case .screen = target {
+            guard let cfg = config, let source = Self.sourceRect(target, window: now.frame) else { return }
+            do {
+                if cfg.sourceRect != source {
+                    cfg.sourceRect = source
+                    try await stream?.updateConfiguration(cfg)
+                }
+                lock.withLock { if watched?.id == id { watched = (id, now) } }
+                log.info("capture: stream display shows \(String(describing: source), privacy: .public)")
+            } catch {
+                log.error("capture: cannot follow the window: \(error.localizedDescription, privacy: .public)")
+            }
+            return
+        }
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false),
               let w = content.windows.first(where: { $0.windowID == id }) else { return }
         // the window may still be moving (a full-screen transition): wait until the window server agrees
-        guard WindowState(size: w.frame.size, onScreen: w.isOnScreen) == now else { return }
+        guard WindowState(frame: w.frame, onScreen: w.isOnScreen) == now else { return }
         do {
             try await stream?.updateContentFilter(Self.gameFilter(w, content))
             lock.withLock { if watched?.id == id { watched = (id, now) } }
-            log.info("capture: window \(Int(now.size.width))x\(Int(now.size.height)) \(now.onScreen ? "on screen" : "hidden", privacy: .public) (was \(Int(was.size.width))x\(Int(was.size.height)) \(was.onScreen ? "on screen" : "hidden", privacy: .public))")
+            log.info("capture: window \(Int(now.frame.width))x\(Int(now.frame.height)) \(now.onScreen ? "on screen" : "hidden", privacy: .public) (was \(Int(was.frame.width))x\(Int(was.frame.height)) \(was.onScreen ? "on screen" : "hidden", privacy: .public))")
         } catch {
             log.error("capture: cannot follow the window: \(error.localizedDescription, privacy: .public)")
         }
@@ -130,12 +192,12 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
         return SCContentFilter(desktopIndependentWindow: w)
     }
 
-    /// A window's current size and visibility from the window server (cheap, unlike SCShareableContent).
+    /// A window's current frame and visibility from the window server (cheap, unlike SCShareableContent).
     private static func windowState(_ id: CGWindowID) -> WindowState? {
         guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first,
               let bounds = info[kCGWindowBounds as String] as? NSDictionary,
               let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
-        return WindowState(size: rect.size, onScreen: (info[kCGWindowIsOnscreen as String] as? Bool) ?? false)
+        return WindowState(frame: rect, onScreen: (info[kCGWindowIsOnscreen as String] as? Bool) ?? false)
     }
 
     private static func filter(for target: CaptureTarget, timeout: TimeInterval) async throws -> (SCContentFilter, SCWindow?) {
@@ -147,11 +209,15 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: onScreenOnly)
             switch target {
             case .window(let pid):
-                let windows = content.windows.filter {
-                    $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width > 200 && $0.frame.height > 150
-                }
-                if let w = windows.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) {
-                    return (gameFilter(w, content), w)
+                if let w = gameWindow(pid, content) { return (gameFilter(w, content), w) }
+            case .screen(let id, let pid, _):
+                let bounds = CGDisplayBounds(id)
+                if let d = content.displays.first(where: { $0.displayID == id }),
+                   let app = content.applications.first(where: { $0.processID == pid }),
+                   let w = gameWindow(pid, content, on: bounds) {
+                    log.info("capture: \(app.applicationName, privacy: .public) on stream display \(id), window \(w.windowID) \(String(describing: w.frame), privacy: .public)")
+                    // all the game's windows, its dialogs too; the cut leaves the title bar and the menu bar out
+                    return (SCContentFilter(display: d, including: [app], exceptingWindows: []), w)
                 }
             case .windowID(let id):
                 if let w = content.windows.first(where: { $0.windowID == id }) { return (SCContentFilter(desktopIndependentWindow: w), w) }
@@ -164,6 +230,14 @@ final class CaptureSource: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
             if Date() > deadline { throw StreamError("nothing to capture: the window did not appear") }
             try await Task.sleep(for: .milliseconds(250))
         }
+    }
+
+    /// The game's largest normal window (on `display`, when given).
+    private static func gameWindow(_ pid: pid_t, _ content: SCShareableContent, on display: CGRect? = nil) -> SCWindow? {
+        content.windows.filter { w in
+            w.owningApplication?.processID == pid && w.windowLayer == 0 && w.frame.width > 200 && w.frame.height > 150
+                && (display.map { w.frame.intersects($0) } ?? true)
+        }.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
     }
 
     func stop() async {

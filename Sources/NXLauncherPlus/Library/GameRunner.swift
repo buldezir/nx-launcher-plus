@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import Observation
 import os
@@ -10,7 +11,11 @@ let log = Logger(subsystem: "nxlauncherplus", category: "app")
 /// controllers reach it, and keeps the game focused while another app is in front.
 ///
 /// A MacNativeGames game is opened as an app (as `open --env TOTK_LANG=ru <app>` would), after its save from the
-/// nxnative build is moved where it now keeps saves (MacNativeSaves). Its process is the game itself.
+/// nxnative build is moved where it now keeps saves (MacNativeSaves). Its process is the game itself. A streamed one
+/// reads the client's controller from the stream host's DSU server.
+///
+/// A game streamed on a stream display (`StreamOptions.screen`) is left in the background: the Mac's own apps keep the
+/// keyboard and the front, and the game takes remote input anyway (NXRemote, DSU).
 @Observable
 @MainActor
 final class GameRunner {
@@ -19,14 +24,22 @@ final class GameRunner {
         let process: Process?       // nxnative's launcher
         var pid: pid_t?             // a MacNativeGames game, once it runs
         let remoteSocket: String?
+        /// The stream display the game plays on.
+        var screen: CGDirectDisplayID? = nil
+        /// Reads its controller from the stream host's DSU server (MacNativeGames).
+        var dsu = false
         let started = Date()
         let token = UUID()
         var id: String { game.id }
-        var streamed: Bool { remoteSocket != nil }
+        var streamed: Bool { remoteSocket != nil || dsu }
     }
 
     struct StreamOptions {
         var fullscreen: Bool = false
+        /// The stream display to play on: nxnative opens there, a MacNativeGames window is moved there.
+        var screen: CGDirectDisplayID? = nil
+        /// The DSU server ("host:port") a MacNativeGames game reads its controller from.
+        var dsu: String? = nil
     }
 
     private(set) var sessions: [String: Session] = [:]
@@ -65,8 +78,11 @@ final class GameRunner {
 
     @discardableResult
     func launch(_ game: Game, stream: StreamOptions? = nil) throws -> Session {
-        if let existing = sessions[game.id] { activate(game); return existing }
-        if game.mng != nil { return launchMacNative(game) }
+        if let existing = sessions[game.id] {
+            if existing.screen == nil { activate(game) }
+            return existing
+        }
+        if game.mng != nil { return launchMacNative(game, stream: stream) }
         let p = Process()
         p.executableURL = game.launcherURL
         p.arguments = ["--no-launcher"]
@@ -86,7 +102,12 @@ final class GameRunner {
             socketPath = path
             env["NXL_REMOTE_SOCK"] = path
             env["DM_FOCUS_KEEP"] = "1"
-            if stream.fullscreen { env["DM_FULLSCREEN"] = "1" }
+            if let screen = stream.screen {
+                env["DM_SCREEN"] = "\(screen)"   // dmhost opens its window on that display, as a plain window (placed later)
+                env["DM_FULLSCREEN"] = "0"
+            } else if stream.fullscreen {
+                env["DM_FULLSCREEN"] = "1"
+            }
             if let dylib = Self.remoteLibraryURL { env["DYLD_INSERT_LIBRARIES"] = dylib.path }
             else { log.error("libNXRemote.dylib not found: remote controllers will not reach the game") }
         }
@@ -95,38 +116,49 @@ final class GameRunner {
             Task { @MainActor in self?.ended(game) }
         }
         try p.run()
-        let s = Session(game: game, process: p, remoteSocket: socketPath)
+        let s = Session(game: game, process: p, remoteSocket: socketPath, screen: stream?.screen)
         sessions[game.id] = s
         history.started(game)
-        watchStart(game)
+        watchStart(game, background: stream?.screen != nil)
         log.info("started \(game.name, privacy: .public) (\(game.id, privacy: .public)) streamed=\(stream != nil)")
         return s
     }
 
     /// Opens a MacNativeGames game with the shared defaults, its language and cloud saves in the environment, once its
-    /// old saves are where it reads them. Remote controllers do not reach it yet (no NXRemote: its input is its own).
-    private func launchMacNative(_ game: Game) -> Session {
+    /// old saves are where it reads them. A streamed one gets the client's controller from the DSU server; on a stream
+    /// display it opens in the background and takes controller input there (`TOTK_ASSUME_FOCUS`: it holds only while the
+    /// window never becomes key, so the app must not be activated).
+    private func launchMacNative(_ game: Game, stream: StreamOptions?) -> Session {
         var env = defaults.launchEnvironment(for: game)
         env.merge(defaults.cloudEnvironment(for: game)) { _, new in new }
+        if let dsu = stream?.dsu {
+            env["TOTK_DSU"] = dsu
+            env["TOTK_DSU_SLOT"] = "0"
+        }
+        let background = stream?.screen != nil
+        if background { env["TOTK_ASSUME_FOCUS"] = "1" }
+        // automated tests only: a profile copy and no cloud sync, and the user's saves left alone
+        let test = Self.testGameEnvironment
+        env.merge(test) { _, new in new }
         defaults.apply(to: game)
         let sync: Bool, cloud: String?
         if case .on(let folder) = defaults.cloudMode(for: game) { sync = true; cloud = folder }
         else { sync = false; cloud = defaults.cloudFolder.isEmpty ? nil : defaults.cloudFolder }
         let library = game.bundleURL.deletingLastPathComponent()
-        let session = Session(game: game, process: nil, remoteSocket: nil)
+        let session = Session(game: game, process: nil, remoteSocket: nil, screen: stream?.screen, dsu: stream?.dsu != nil)
         sessions[game.id] = session
         history.started(game)
-        watchStart(game)
+        watchStart(game, background: background)
         log.info("starting \(game.name, privacy: .public) (\(game.id, privacy: .public)) with \(env.keys.sorted().joined(separator: " "), privacy: .public)")
         Task { @MainActor in
-            let note = await Task.detached(priority: .userInitiated) {
+            let note = test.isEmpty ? await Task.detached(priority: .userInitiated) {
                 MacNativeSaves.prepare(game: game, sync: sync, cloud: cloud, library: library)
-            }.value
+            }.value : "test environment, saves left alone"
             if let note { log.info("\(game.name, privacy: .public) saves: \(note, privacy: .public)") }
             guard sessions[game.id]?.token == session.token else { return }   // stopped meanwhile
             let config = NSWorkspace.OpenConfiguration()
             config.environment = env
-            config.activates = true
+            config.activates = !background
             do {
                 let app = try await NSWorkspace.shared.openApplication(at: game.bundleURL, configuration: config)
                 guard sessions[game.id]?.token == session.token else { return }
@@ -170,20 +202,47 @@ final class GameRunner {
     // MARK: starting
 
     /// Follows a start until the game's window shows (then brings the game to the front) or nxnative gives up. The first
-    /// start of a new build can take a while: macOS verifies the app before it runs.
-    private func watchStart(_ game: Game) {
+    /// start of a new build can take a while: macOS verifies the app before it runs. A game started in the `background`
+    /// stays there: if it put itself in front (dmhost does), the app that was in front gets it back.
+    private func watchStart(_ game: Game, background: Bool = false) {
         starting[game.id] = Date()
+        let front = background ? NSWorkspace.shared.frontmostApplication : nil
         Task { @MainActor in
             defer { starting[game.id] = nil; if starting.isEmpty { verifying = false } }
             while sessions[game.id] != nil {
                 if let host = hostApp(for: game), Self.hasWindow(pid: host.processIdentifier) {
-                    host.activate()
+                    if !background { host.activate() }
+                    else if let front, front != host { Task { await keepBehind(game, host: host, front: front) } }
                     return
                 }
                 let v = Self.verificationShown()
                 if v != verifying { verifying = v }
                 try? await Task.sleep(for: .milliseconds(300))
             }
+        }
+    }
+
+    /// dmhost puts itself in front as its window shows, and a game may do it again while it starts: for the first
+    /// seconds of a game started in the background, the app that was in front gets the front back each time.
+    private func keepBehind(_ game: Game, host: NSRunningApplication, front: NSRunningApplication) async {
+        var handed = 0
+        for _ in 0..<60 where sessions[game.id] != nil && !front.isTerminated {
+            if NSWorkspace.shared.frontmostApplication == host {
+                Self.bringToFront(front)
+                handed += 1
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        if handed > 0 {
+            log.info("\(game.name, privacy: .public) came to the front \(handed) time(s) while starting; \(front.localizedName ?? "the app before", privacy: .public) got it back")
+        }
+    }
+
+    /// From the background, `activate()` is only a request macOS turns down; Accessibility's frontmost is obeyed.
+    private static func bringToFront(_ app: NSRunningApplication) {
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        if !AXIsProcessTrusted() || AXUIElementSetAttributeValue(ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue) != .success {
+            app.activate()
         }
     }
 
@@ -220,6 +279,19 @@ final class GameRunner {
         if let sock = s.remoteSocket { unlink(sock) }
         log.info("\(game.name, privacy: .public) exited (\(s.process.map { "\($0.terminationStatus)" } ?? "app", privacy: .public))")
         onExit?(game)
+    }
+
+    /// `NXL_TEST_GAME_ENV="K=V;K=V"` (automated tests only, like `NXL_TEST_PIN`): added to a MacNativeGames game's
+    /// environment, e.g. `TOTK_PROFILE_DIR` on a copy and `TOTK_CLOUD_SAVE_DIR=0`, so a test never syncs or touches the
+    /// player's saves (the save preparation is skipped).
+    static var testGameEnvironment: [String: String] {
+        guard let raw = ProcessInfo.processInfo.environment["NXL_TEST_GAME_ENV"], !raw.isEmpty else { return [:] }
+        var env: [String: String] = [:]
+        for pair in raw.split(separator: ";") {
+            let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
+            if kv.count == 2, !kv[0].isEmpty { env[kv[0]] = kv[1] }
+        }
+        return env
     }
 
     /// Per game and user, so a restarted launcher finds the input bridge of a game it streamed before.

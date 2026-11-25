@@ -1,0 +1,84 @@
+import AppKit
+import ApplicationServices
+
+/// Puts a game's window on the stream display through Accessibility, for games that cannot be told where to open
+/// (MacNativeGames builds open centred on the main display). The window fills the display below its menu bar as a plain
+/// window, and the capture leaves its title bar out (`CaptureTarget.screen`). Full screen is not used: asked for through
+/// Accessibility on a window that never had the keyboard, it once left the game in a full-screen Space macOS never
+/// showed, out of reach of Accessibility too (Tears of the Kingdom, 2026-11-25).
+@MainActor
+enum GameWindowPlacement {
+    /// A standard window's title bar, as AppKit draws it on this macOS (32 points on macOS 26).
+    static var titleBar: CGFloat {
+        let content = NSRect(x: 0, y: 0, width: 100, height: 100)
+        return NSWindow.frameRect(forContentRect: content, styleMask: [.titled, .closable, .miniaturizable, .resizable]).height - 100
+    }
+
+    /// The menu bar at the top of a display (0 when it hides itself), measured on the main one.
+    static func menuBar(on display: CGDirectDisplayID? = nil) -> CGFloat {
+        let screen = display.flatMap { id in NSScreen.screens.first { $0.displayID == id } } ?? NSScreen.screens.first
+        guard let screen else { return 0 }
+        return max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+    }
+
+    /// The display size whose space below the menu bar holds a window with content of `width`×`height`.
+    static func displaySize(forContent width: Int, _ height: Int) -> (width: Int, height: Int) {
+        (width, height + Int((menuBar() + titleBar).rounded(.up)))
+    }
+
+    /// Moves the game's window onto `display` and has it fill the space below the menu bar. Waits a few seconds for the
+    /// window to take it (a game busy starting answers late).
+    static func fill(pid: pid_t, display: CGDirectDisplayID) async throws {
+        guard AXIsProcessTrusted() else { throw StreamError("Allow Accessibility so games can be put on the stream display") }
+        let b = CGDisplayBounds(display)
+        let top = menuBar(on: display)
+        var origin = CGPoint(x: b.minX, y: b.minY + top)
+        var size = CGSize(width: b.width, height: b.height - top)
+        for _ in 0..<30 {
+            if let w = standardWindow(pid) {
+                if let v = AXValueCreate(.cgPoint, &origin) { AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, v) }
+                if let v = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
+                try await Task.sleep(for: .milliseconds(150))
+                if let f = windowFrame(pid), b.contains(CGPoint(x: f.midX, y: f.midY)),
+                   abs(f.width - size.width) < 2, abs(f.height - size.height) < 2 {
+                    log.info("game window placed on stream display \(display): \(String(describing: f), privacy: .public)")
+                    return
+                }
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw StreamError("The game's window could not be moved to the stream display")
+    }
+
+    /// Whether the game's window is on `display`.
+    static func isOn(_ display: CGDirectDisplayID, pid: pid_t) -> Bool {
+        guard let f = windowFrame(pid) else { return false }
+        return CGDisplayBounds(display).contains(CGPoint(x: f.midX, y: f.midY))
+    }
+
+    private static func standardWindow(_ pid: pid_t) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return nil }
+        return windows.first { w in
+            var role: CFTypeRef?
+            AXUIElementCopyAttributeValue(w, kAXSubroleAttribute as CFString, &role)
+            return (role as? String) == (kAXStandardWindowSubrole as String)
+        }
+    }
+
+    /// The game's largest normal window, from the window server.
+    private static func windowFrame(_ pid: pid_t) -> CGRect? {
+        let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { w -> CGRect? in
+            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+                  let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d),
+                  r.width > 200, r.height > 150 else { return nil }
+            return r
+        }.max { $0.width * $0.height < $1.width * $1.height }
+    }
+}
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID? { deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID }
+}

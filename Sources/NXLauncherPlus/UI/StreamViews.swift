@@ -197,7 +197,12 @@ private struct StreamingSettings: View {
                 Picker("Bitrate cap", selection: $config.maxBitrateKbps) {
                     ForEach([10_000, 20_000, 40_000, 60_000, 80_000, 150_000], id: \.self) { Text("\($0 / 1000) Mbps").tag($0) }
                 }
+                Toggle(isOn: $config.virtualDisplay) {
+                    Text("Play streamed games on their own display")
+                    Text("A game started from a stream plays on a virtual display the client's size, in the background: the Mac's screen and its apps stay as they are.")
+                }
                 Toggle("Start streamed games in fullscreen", isOn: $config.fullscreenGames)
+                    .disabled(config.virtualDisplay)
             }
             Section {
                 Picker("Xbox / PlayStation face buttons", selection: $config.faceButtons) {
