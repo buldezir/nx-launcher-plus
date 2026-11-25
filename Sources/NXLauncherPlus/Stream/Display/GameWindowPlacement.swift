@@ -27,7 +27,9 @@ enum GameWindowPlacement {
     }
 
     /// Moves the game's window onto `display` and has it fill the space below the menu bar. Waits a few seconds for the
-    /// window to take it (a game busy starting answers late).
+    /// window to take it (a game busy starting answers late). A game may keep its own shape (Ocarina of Time fits its
+    /// aspect ratio into the display's visible area): the window counts as placed once it is on the display, at the
+    /// size it settled on; the capture follows its frame.
     static func fill(pid: pid_t, display: CGDirectDisplayID) async throws {
         guard AXIsProcessTrusted() else { throw StreamError("Allow Accessibility so games can be put on the stream display") }
         let b = CGDisplayBounds(display)
@@ -38,10 +40,13 @@ enum GameWindowPlacement {
             if let w = standardWindow(pid) {
                 if let v = AXValueCreate(.cgPoint, &origin) { AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, v) }
                 if let v = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v) }
-                try await Task.sleep(for: .milliseconds(150))
-                if let f = windowFrame(pid), b.contains(CGPoint(x: f.midX, y: f.midY)),
-                   abs(f.width - size.width) < 2, abs(f.height - size.height) < 2 {
-                    log.info("game window placed on stream display \(display): \(String(describing: f), privacy: .public)")
+                try await Task.sleep(for: .milliseconds(300))
+                if let f = windowFrame(pid), b.contains(CGPoint(x: f.midX, y: f.midY)) {
+                    // a game that keeps its shape resizes once more after the move: let it settle
+                    try await Task.sleep(for: .milliseconds(300))
+                    let settled = windowFrame(pid) ?? f
+                    let exact = abs(settled.width - size.width) < 2 && abs(settled.height - size.height) < 2
+                    log.info("game window placed on stream display \(display): \(String(describing: settled), privacy: .public)\(exact ? "" : " (the game's own size)", privacy: .public)")
                     return
                 }
             }

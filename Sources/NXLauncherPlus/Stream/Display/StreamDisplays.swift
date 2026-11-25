@@ -9,9 +9,13 @@ import CVirtualDisplay
 /// appears: the desktop would move onto the game's display. There a desktop display of the stand-in's size is made
 /// first, and the desktop moves onto it as it was.
 ///
-/// The displays are made once and kept while the app runs (a game display taken away and made again soon after was once
-/// refused by macOS, "no displayID available", the first one still online though destroyed; 2026-11-25). If macOS
-/// refuses anyway, a game display of ours it still has online is used as it is.
+/// The displays are made once and kept while the app runs. A destroyed display can stay online (with Screen Sharing
+/// connected, 2026-11-25), and macOS then refuses another with its identity ("no displayID available"): the next of a
+/// few serials is tried, so the app owns its display and can size it for each client. Only when none can be made is a
+/// stuck display of ours used as it is.
+///
+/// The Dock moves to the display the pointer pushes against at the bottom, and once sat on a stuck stream display (the
+/// only display for a moment, on a Mac without a monitor). It is brought back to the main display when found there.
 @MainActor
 final class StreamDisplays {
     struct Mode: Equatable { var width: Int, height: Int, refresh: Int }
@@ -25,7 +29,10 @@ final class StreamDisplays {
     /// The game display, while there is one.
     var gameDisplayID: CGDirectDisplayID? { game?.displayID ?? leftover }
 
-    private static let vendor: UInt32 = 0x4E58, product: UInt32 = 0x4C50, gameSerial: UInt32 = 3
+    private static let vendor: UInt32 = 0x4E58, product: UInt32 = 0x4C50
+    /// serial 3 first: test builds that played games full screen left empty full-screen Spaces with serial 2, and macOS
+    /// brings a display's Spaces back with it
+    private static let gameSerials: [UInt32] = [3, 4, 5, 6, 7]
 
     /// The game display in `mode` (made, or changed to that mode).
     func gameDisplay(_ mode: Mode) async throws -> CGDirectDisplayID {
@@ -38,7 +45,6 @@ final class StreamDisplays {
             }
             return game.displayID
         }
-        if let leftover, CGDisplayIsOnline(leftover) != 0 { return leftover }
         if desktop == nil, Self.onlyStandIn() {
             let size = CGDisplayBounds(CGMainDisplayID()).size
             let refresh = Int(CGDisplayCopyDisplayMode(CGMainDisplayID())?.refreshRate ?? 60)
@@ -48,17 +54,18 @@ final class StreamDisplays {
             try await Self.waitUntilOnline(d.displayID)
             log.info("no monitor: desktop display \(d.displayID) in place of the stand-in (\(Int(size.width))x\(Int(size.height)))")
         }
-        // serial 3: test builds that played games full screen left empty full-screen Spaces with serial 2, and macOS
-        // brings a display's Spaces back with it
-        let g: CGVirtualDisplay
-        do {
-            g = try Self.make(name: "NX Launcher+ Stream", serial: Self.gameSerial, mode)
-        } catch {
-            guard let id = Self.onlineGameDisplay() else { throw error }
+        var made: CGVirtualDisplay?
+        for serial in Self.gameSerials {
+            if let d = try? Self.make(name: "NX Launcher+ Stream", serial: serial, mode) { made = d; break }
+            log.error("stream display: macOS refused serial \(serial) (a stuck display of ours has it?)")
+        }
+        guard let g = made else {
+            guard let id = Self.onlineGameDisplay() else { throw StreamError("macOS did not make the stream display") }
             leftover = id
-            log.error("stream display: macOS made none; using the one it kept online, \(id) \(String(describing: CGDisplayBounds(id)), privacy: .public)")
+            log.error("stream display: macOS made none; using the stuck one, \(id) \(String(describing: CGDisplayBounds(id)), privacy: .public)")
             return id
         }
+        leftover = nil
         game = g
         self.mode = mode
         try await Self.waitUntilOnline(g.displayID)
@@ -78,14 +85,54 @@ final class StreamDisplays {
         leftover = nil
     }
 
-    /// A game display with our identity that macOS has online, though no object of ours owns it.
-    private static func onlineGameDisplay() -> CGDirectDisplayID? {
+    private static func onlineDisplays() -> [CGDirectDisplayID] {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var n: UInt32 = 0
-        guard CGGetOnlineDisplayList(16, &ids, &n) == .success else { return nil }
-        return ids[0..<Int(n)].first {
-            CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == product && CGDisplaySerialNumber($0) == gameSerial
+        guard CGGetOnlineDisplayList(16, &ids, &n) == .success else { return [] }
+        return Array(ids[0..<Int(n)])
+    }
+
+    /// A game display with our identity that macOS has online, though no object of ours owns it.
+    private static func onlineGameDisplay() -> CGDirectDisplayID? {
+        onlineDisplays().first {
+            CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == product && gameSerials.contains(CGDisplaySerialNumber($0))
         }
+    }
+
+    // MARK: the Dock
+
+    /// Brings the Dock back to the main display when it sits on a display of ours (the game display, or one macOS kept
+    /// after the app let it go): the pointer is pushed against the main display's bottom edge, as a person moving the
+    /// Dock would, then put back where it was. A Dock on a real monitor stays where the user put it.
+    func keepDockHome() async {
+        guard let dock = Self.dockFrame(), !CGDisplayBounds(CGMainDisplayID()).intersects(dock),
+              Self.onlineDisplays().contains(where: { CGDisplayVendorNumber($0) == Self.vendor && CGDisplayBounds($0).intersects(dock) })
+        else { return }
+        let main = CGDisplayBounds(CGMainDisplayID())
+        let saved = CGEvent(source: nil)?.location ?? CGPoint(x: main.midX, y: main.midY)
+        let source = CGEventSource(stateID: .hidSystemState)
+        let edge = CGPoint(x: main.midX, y: main.maxY - 1)
+        CGWarpMouseCursorPosition(edge)
+        for _ in 0..<40 {
+            let e = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: edge, mouseButton: .left)
+            e?.setIntegerValueField(.mouseEventDeltaY, value: 6)
+            e?.post(tap: .cghidEventTap)
+            try? await Task.sleep(for: .milliseconds(25))
+            if let now = Self.dockFrame(), main.intersects(now) { break }
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        CGWarpMouseCursorPosition(saved)
+        let home = Self.dockFrame().map { main.intersects($0) } ?? false
+        log.info("the Dock was on the stream display: \(home ? "back on the main display" : "still there", privacy: .public)")
+    }
+
+    /// The Dock's own window, which covers the display it is on.
+    private static func dockFrame() -> CGRect? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in list where (w[kCGWindowOwnerName as String] as? String) == "Dock" && (w[kCGWindowLayer as String] as? Int) == 20 {
+            if let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b) { return r }
+        }
+        return nil
     }
 
     // MARK: making

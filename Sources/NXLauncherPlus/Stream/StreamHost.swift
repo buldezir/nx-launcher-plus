@@ -454,6 +454,7 @@ final class StreamServer {
         let pid = host.processIdentifier
         var target = CaptureTarget.window(pid: pid)
         if let screen = session?.screen, displays.gameDisplayID == screen {
+            await displays.keepDockHome()   // before placing: a game fits itself above the Dock
             do {
                 try await GameWindowPlacement.fill(pid: pid, display: screen)
                 target = .screen(screen, pid: pid, titleBar: GameWindowPlacement.titleBar)
