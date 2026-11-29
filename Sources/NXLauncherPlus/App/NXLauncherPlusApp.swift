@@ -79,6 +79,7 @@ final class AppModel {
     let gamepad = GamepadNavigator()
     let exits = ExitCombos()
     let controllers = LocalControllers()
+    let overlay: GameOverlay
     let cloudDownloader: CloudSaveDownloader
     @ObservationIgnored private let hotKey = GlobalHotKey()
     let runner: GameRunner
@@ -90,18 +91,30 @@ final class AppModel {
         server = StreamServer(library: library, runner: runner, controllers: controllers)
         server.navigator = gamepad
         server.exitCombos = exits
+        overlay = GameOverlay(runner: runner, controllers: controllers, navigator: gamepad, showLibrary: { AppModel.shared.showLibrary() })
         defaults.attach { [library] in library.games }
         library.onChange = { [defaults] _ in defaults.applyAll() }
-        gamepad.onExitCombo = { [unowned self] in exitFrontGame(from: "controller") }
+        gamepad.onTrigger = { [unowned self] in toggleOverlay() }
         hotKey.onPress = { [unowned self] in exitFrontGame(from: "keyboard") }
         runner.localBridge = { [unowned self] macNative in controllers.launchBridge(macNative: macNative) }
         runner.faceButtons = { [unowned self] in controllers.faceButtons }
         observeExitCombos()
     }
 
-    // MARK: exit combos
+    // MARK: in-game menu and exit shortcut
 
-    /// Quits the game in front (combo from a local controller or the keyboard) and brings the library back.
+    /// The controller trigger: opens the in-game menu over the game in front, or closes it again. Not for a game on the
+    /// stream display (its player is the client), nor while the library is in front.
+    func toggleOverlay() {
+        if overlay.isShown { overlay.resume(); return }
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              let game = library.games.first(where: { runner.hostApp(for: $0)?.processIdentifier == front.processIdentifier }),
+              runner.sessions[game.id]?.screen == nil
+        else { return }
+        overlay.show(game, host: front)
+    }
+
+    /// Quits the game in front (the keyboard shortcut) and brings the library back.
     func exitFrontGame(from source: String) {
         guard let front = NSWorkspace.shared.frontmostApplication,
               let game = library.games.first(where: { runner.hostApp(for: $0)?.processIdentifier == front.processIdentifier })
@@ -119,7 +132,7 @@ final class AppModel {
     /// Keeps the controller combo current and holds the keyboard shortcut only while a game runs.
     private func observeExitCombos() {
         withObservationTracking {
-            _ = (exits.controller, exits.keyboard, runner.appsChanged, runner.sessions.count)
+            _ = (exits.trigger, exits.keyboard, runner.appsChanged, runner.sessions.count)
         } onChange: {
             Task { @MainActor in AppModel.shared.applyExitCombos(); AppModel.shared.observeExitCombos() }
         }
@@ -127,8 +140,8 @@ final class AppModel {
     }
 
     private func applyExitCombos() {
-        gamepad.exitCombo = exits.controller
-        controllers.setExitCombo(exits.controller)
+        gamepad.trigger = exits.trigger
+        controllers.setTrigger(exits.trigger)
         let playing = library.games.contains { runner.isRunning($0) }
         hotKey.set(playing ? exits.keyboard.carbon : nil)
     }
@@ -137,9 +150,7 @@ final class AppModel {
         askForAccessibility()
         defaults.applyAll()
         cloudDownloader.start()
-        controllers.start(navigator: gamepad, runner: runner) { [unowned self] in
-            exitFrontGame(from: "controller")
-        }
+        controllers.start(navigator: gamepad, runner: runner) { [unowned self] in toggleOverlay() }
         if server.enabled { server.start() }
     }
 

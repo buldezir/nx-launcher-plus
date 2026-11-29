@@ -169,16 +169,16 @@ private struct GeneralSettings: View {
             LabeledContent("Games found", value: "\(library.games.count)")
             Toggle("Open the library in full screen", isOn: $startFullScreen)
             Section {
-                Picker("Controller combo", selection: $exits.controller) {
-                    ForEach(ControllerExitCombo.allCases, id: \.self) { Text($0.title).tag($0) }
+                Picker("Open with", selection: $exits.trigger) {
+                    ForEach(OverlayTrigger.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                Picker("Keyboard shortcut", selection: $exits.keyboard) {
+                Picker("Keyboard shortcut to quit", selection: $exits.keyboard) {
                     ForEach(KeyboardExitCombo.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             } header: {
-                Text("Exit Game")
+                Text("In-Game Menu")
             } footer: {
-                Text("Quits the game in front and brings the library back. Hold the controller combo for a second (Back is −, View or Share; Start is +, Menu or Options). Both also work from a streaming client.")
+                Text(ExitCombos.triggerNote + " The keyboard shortcut quits the game in front, here or from a streaming client's keyboard.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ControllerSettings(controllers: model.controllers)

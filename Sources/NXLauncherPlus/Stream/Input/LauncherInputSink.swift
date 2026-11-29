@@ -97,8 +97,10 @@ final class LauncherInputSink: InputSink, @unchecked Sendable {
 }
 
 /// A streamed game's input: everything goes to the game, except
-/// - the exit combo (controller combo held for a second, or the keyboard shortcut), which quits the game, and
-/// - in a launcher stream, Home/Guide, which brings the launcher back while the game keeps running.
+/// - the in-game menu's trigger: the client cannot see that menu, so in a launcher stream it brings the launcher back
+///   (the game keeps running; Y there quits it), and in a game streamed by itself it quits the game;
+/// - the keyboard shortcut, which quits the game;
+/// - in a launcher stream, Home/Guide, which brings the launcher back too.
 final class GameStreamSink: InputSink, @unchecked Sendable {
     private let inner: InputSink
     private let exit: ExitComboSnapshot
@@ -113,20 +115,19 @@ final class GameStreamSink: InputSink, @unchecked Sendable {
         self.inner = inner
         self.exit = exit
         self.onExit = onExit
-        // Home/Guide returns to the launcher, unless it is the exit combo itself
-        self.onHome = exit.controller == .home ? nil : onHome
+        self.onHome = onHome
     }
 
     func handle(_ input: RemoteInput) {
         switch input {
         case .gamepad(var s):
-            if let onHome {
+            if let onHome, !exit.trigger.usesGuide {   // a Guide trigger handles Guide itself, below
                 let down = s.buttons & MLButton.special != 0
                 let fire = lock.withLock { () -> Bool in defer { homeHeld = down }; return down && !homeHeld }
                 if fire { inner.reset(); onHome(); return }
                 s.buttons &= ~MLButton.special
             }
-            watchCombo(s.buttons)
+            if watchCombo(s.buttons) { return }   // fired as it went down: the press is not the game's
             inner.handle(.gamepad(s))
         case .key(let vk, let down, let mods):
             if down, let k = exit.keyboard.moonlight, vk == k.vk, mods & 0x0F == k.modifiers {
@@ -141,9 +142,10 @@ final class GameStreamSink: InputSink, @unchecked Sendable {
 
     func reset() { inner.reset() }
 
-    /// Clients send a pad's state when it changes, so a held combo is timed here, not by the next packet.
-    private func watchCombo(_ buttons: UInt32) {
-        let mask = exit.controller.moonlightMask
+    /// Clients send a pad's state when it changes, so a held combo is timed here, not by the next packet. True when
+    /// the trigger fired at once (no hold).
+    private func watchCombo(_ buttons: UInt32) -> Bool {
+        let mask = exit.trigger.moonlightMask
         let held = mask != 0 && buttons & mask == mask
         let token = lock.withLock { () -> UInt64? in
             if !held { comboSince = nil; return nil }
@@ -152,11 +154,18 @@ final class GameStreamSink: InputSink, @unchecked Sendable {
             comboSince = now
             return now
         }
-        guard let token else { return }
-        DispatchQueue.global().asyncAfter(deadline: .now() + ControllerExitCombo.holdSeconds) { [weak self] in
+        guard let token else { return false }
+        let hold = exit.trigger.holdSeconds
+        guard hold > 0 else { fireTrigger(); return true }
+        DispatchQueue.global().asyncAfter(deadline: .now() + hold) { [weak self] in
             guard let self, self.lock.withLock({ self.comboSince == token }) else { return }
-            self.fireExit()
+            self.fireTrigger()
         }
+        return false
+    }
+
+    private func fireTrigger() {
+        if let onHome { inner.reset(); onHome() } else { fireExit() }
     }
 
     private func fireExit() {

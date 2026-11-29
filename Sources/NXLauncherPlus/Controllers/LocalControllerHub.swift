@@ -43,12 +43,13 @@ final class LocalControllerHub: @unchecked Sendable {
     private var launcher: InputSink?
     private var game: InputSink?
     private var gameKey: String?
-    private var combo = ControllerExitCombo.backStart
-    private var comboSince: UInt64?
+    private var trigger = OverlayTrigger.holdGuide
+    private var triggerSince: UInt64?
 
     /// Set before any source starts.
     var onPadsChanged: (@Sendable ([LocalPad]) -> Void)?
-    var onExitCombo: (@Sendable () -> Void)?
+    /// The in-game menu's trigger went down (or was held long enough) on one of these pads.
+    var onTrigger: (@Sendable () -> Void)?
 
     /// Motion goes to the game at most this often (a Vader 5 Pro reports at ~480 Hz).
     private static let motionInterval: UInt64 = 4_000_000
@@ -89,7 +90,7 @@ final class LocalControllerHub: @unchecked Sendable {
         }
         for (sink, input) in deliveries { sink.handle(input) }
         onPadsChanged?(list)
-        checkCombo()
+        checkTrigger()
     }
 
     func state(_ id: UInt64, _ s: LocalPadState) {
@@ -103,7 +104,7 @@ final class LocalControllerHub: @unchecked Sendable {
         }
         guard let deliveries else { return }
         for (sink, input) in deliveries { sink.handle(input) }
-        checkCombo()
+        checkTrigger()
     }
 
     /// Motion in SDL's frame, as Moonlight sends it: acceleration in m/s² (gravity included, (0, 9.8, 0) lying face up),
@@ -146,30 +147,30 @@ final class LocalControllerHub: @unchecked Sendable {
         if let sink { replay.forEach(sink.handle) }
     }
 
-    func setExitCombo(_ c: ControllerExitCombo) {
-        lock.withLock { combo = c }
-        checkCombo()
+    func setTrigger(_ t: OverlayTrigger) {
+        lock.withLock { trigger = t; triggerSince = nil }
     }
 
     var currentPads: [LocalPad] { lock.withLock { padList() } }
 
     // MARK: helpers
 
-    /// Held for `ControllerExitCombo.holdSeconds` on any of these pads: fires `onExitCombo` once.
-    private func checkCombo() {
-        let token = lock.withLock { () -> UInt64? in
-            let mask = combo.moonlightMask
+    /// Down on any of these pads (held for the trigger's `holdSeconds`): fires `onTrigger` once per press.
+    private func checkTrigger() {
+        let fire = lock.withLock { () -> (token: UInt64, hold: Double)? in
+            let mask = trigger.moonlightMask
             let held = mask != 0 && states.values.contains { $0.buttons & mask == mask }
-            if !held { comboSince = nil; return nil }
-            if comboSince != nil { return nil }
+            if !held { triggerSince = nil; return nil }
+            if triggerSince != nil { return nil }
             let now = DispatchTime.now().uptimeNanoseconds
-            comboSince = now
-            return now
+            triggerSince = now
+            return (now, trigger.holdSeconds)
         }
-        guard let token else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + ControllerExitCombo.holdSeconds) { [weak self] in
-            guard let self, self.lock.withLock({ self.comboSince == token }) else { return }
-            self.onExitCombo?()
+        guard let fire else { return }
+        guard fire.hold > 0 else { onTrigger?(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + fire.hold) { [weak self] in
+            guard let self, self.lock.withLock({ self.triggerSince == fire.token }) else { return }
+            self.onTrigger?()
         }
     }
 

@@ -46,10 +46,14 @@ final class GamepadNavigator {
     /// The streaming client's controller while the stream shows the launcher: its glyphs win over local pads.
     var remoteKind: ControllerInfo.Kind?
     @ObservationIgnored var onAction: ((Action) -> Void)?
-    /// The combo that quits the game in front, and what to do when it was held long enough.
-    @ObservationIgnored var exitCombo: ControllerExitCombo = .backStart
-    @ObservationIgnored var onExitCombo: (() -> Void)?
+    /// While the in-game menu is open, its actions go there instead of to the library.
+    @ObservationIgnored var overlayHandler: ((Action) -> Void)?
+    /// What opens the in-game menu, and what to do then (also while a game is in front: pads are watched in the
+    /// background; the game still gets every input).
+    @ObservationIgnored var trigger: OverlayTrigger = .holdGuide
+    @ObservationIgnored var onTrigger: (() -> Void)?
     @ObservationIgnored private var comboTimer: Timer?
+    @ObservationIgnored private var triggerDown = false
 
     @ObservationIgnored private var repeatTimer: Timer?
     @ObservationIgnored private var heldDirection: Action?
@@ -77,7 +81,7 @@ final class GamepadNavigator {
     func remote(_ action: Action, pressed: Bool) {
         switch action {
         case .left, .right, .up, .down: pressed ? hold(action) : letGo(action)
-        default: if pressed { onAction?(action) }
+        default: if pressed { deliver(action) }
         }
     }
 
@@ -156,10 +160,10 @@ final class GamepadNavigator {
         bindDirection(pad.dpad.left, .left); bindDirection(pad.dpad.right, .right)
         bindDirection(pad.dpad.up, .up); bindDirection(pad.dpad.down, .down)
         pad.leftThumbstick.valueChangedHandler = { [weak self] _, x, y in
-            MainActor.assumeIsolated { if NSApp.isActive { self?.stick(x: x, y: y) } }
+            MainActor.assumeIsolated { if self?.listening == true { self?.stick(x: x, y: y) } }
         }
         pad.valueChangedHandler = { [weak self] gamepad, _ in
-            MainActor.assumeIsolated { self?.checkExitCombo(gamepad) }
+            MainActor.assumeIsolated { self?.checkTrigger(gamepad) }
         }
     }
 
@@ -174,32 +178,43 @@ final class GamepadNavigator {
         comboTimer?.invalidate(); comboTimer = nil
     }
 
-    /// Fires `onExitCombo` once the combo has been held for `ControllerExitCombo.holdSeconds`.
-    private func checkExitCombo(_ p: GCExtendedGamepad) {
+    /// Fires `onTrigger` as the trigger goes down, or once it has been held for its `holdSeconds`.
+    private func checkTrigger(_ p: GCExtendedGamepad) {
         let backStart = (p.buttonOptions?.isPressed ?? false) && p.buttonMenu.isPressed
-        let held = switch exitCombo {
+        let held = switch trigger {
         case .off: false
+        case .tapGuide, .holdGuide: p.buttonHome?.isPressed ?? false
         case .backStart: backStart
         case .shouldersBackStart: backStart && p.leftShoulder.isPressed && p.rightShoulder.isPressed
-        case .home: p.buttonHome?.isPressed ?? false
         }
-        if !held { comboTimer?.invalidate(); comboTimer = nil; return }
-        guard comboTimer == nil else { return }
-        comboTimer = Timer.scheduledTimer(withTimeInterval: ControllerExitCombo.holdSeconds, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.onExitCombo?() }
+        if !held { comboTimer?.invalidate(); comboTimer = nil; triggerDown = false; return }
+        guard !triggerDown else { return }
+        triggerDown = true
+        guard trigger.holdSeconds > 0 else { onTrigger?(); return }
+        comboTimer = Timer.scheduledTimer(withTimeInterval: trigger.holdSeconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onTrigger?() }
         }
+    }
+
+    /// Controllers act on the app while it is in front, or while the in-game menu is open (over a game macOS still
+    /// counts as frontmost).
+    var listening: Bool { NSApp.isActive || overlayHandler != nil }
+
+    /// The in-game menu while it is open, else the library.
+    private func deliver(_ action: Action) {
+        if let overlayHandler { overlayHandler(action) } else { onAction?(action) }
     }
 
     private func bind(_ button: GCControllerButtonInput, _ action: Action) {
         button.pressedChangedHandler = { [weak self] _, _, pressed in
-            MainActor.assumeIsolated { if pressed && NSApp.isActive { self?.onAction?(action) } }
+            MainActor.assumeIsolated { if pressed && self?.listening == true { self?.deliver(action) } }
         }
     }
 
     private func bindDirection(_ button: GCControllerButtonInput, _ action: Action) {
         button.pressedChangedHandler = { [weak self] _, _, pressed in
             MainActor.assumeIsolated {
-                if !pressed { self?.letGo(action) } else if NSApp.isActive { self?.hold(action) }
+                if !pressed { self?.letGo(action) } else if self?.listening == true { self?.hold(action) }
             }
         }
     }
@@ -220,7 +235,7 @@ final class GamepadNavigator {
     /// First step at once, then repeat after a pause, like a held arrow key.
     private func hold(_ action: Action) {
         heldDirection = action
-        onAction?(action)
+        deliver(action)
         repeatTimer?.invalidate()
         repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.38, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -228,7 +243,7 @@ final class GamepadNavigator {
                 self.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.11, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated {
                         guard let self, self.heldDirection == action else { return }
-                        self.onAction?(action)
+                        self.deliver(action)
                     }
                 }
             }

@@ -109,21 +109,29 @@ private final class Recorder: InputSink, @unchecked Sendable {
     #expect(game.pads.last?.activeMask == 0b11)
 }
 
-@Test func hubExitCombo() async throws {
+@Test func hubMenuTrigger() async throws {
     let hub = LocalControllerHub()
     let fired = Recorder()
-    hub.onExitCombo = { fired.handle(.text("exit")) }
-    hub.setExitCombo(.backStart)
+    hub.onTrigger = { fired.handle(.text("menu")) }
+    hub.setTrigger(.backStart)
     hub.connect(LocalPad(id: 1, name: "Pad", kind: .xbox, motion: false))
     hub.state(1, LocalPadState(buttons: MLButton.back | MLButton.play))
-    try await Task.sleep(for: .seconds(ControllerExitCombo.holdSeconds + 0.4))
+    try await Task.sleep(for: .seconds(OverlayTrigger.backStart.holdSeconds + 0.3))
     #expect(fired.inputs.count == 1)
     // let go early: nothing
     hub.state(1, LocalPadState())
     hub.state(1, LocalPadState(buttons: MLButton.back | MLButton.play))
     hub.state(1, LocalPadState(buttons: MLButton.back))
-    try await Task.sleep(for: .seconds(ControllerExitCombo.holdSeconds + 0.4))
+    try await Task.sleep(for: .seconds(OverlayTrigger.backStart.holdSeconds + 0.3))
     #expect(fired.inputs.count == 1)
+    // a tap of Guide: at once, once per press
+    hub.setTrigger(.tapGuide)
+    hub.state(1, LocalPadState(buttons: MLButton.special))
+    hub.state(1, LocalPadState(buttons: MLButton.special, lx: 900))
+    #expect(fired.inputs.count == 2)
+    hub.state(1, LocalPadState())
+    hub.state(1, LocalPadState(buttons: MLButton.special))
+    #expect(fired.inputs.count == 3)
 }
 
 @Test func localDSUServerSendsOnlyWithAPad() throws {

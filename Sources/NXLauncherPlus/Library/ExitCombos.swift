@@ -3,30 +3,46 @@ import Carbon.HIToolbox
 import Foundation
 import Observation
 
-/// The controller combo that quits the game being played (held for a second, so it does not fire by accident).
-enum ControllerExitCombo: String, CaseIterable, Sendable {
-    case off, backStart, shouldersBackStart, home
+/// What on a controller opens the in-game menu (GameOverlay) over the game in front. In a stream, whose client cannot
+/// see that menu, it brings the launcher back (a launcher stream) or quits the game (a game streamed by itself).
+enum OverlayTrigger: String, CaseIterable, Sendable {
+    case off, tapGuide, holdGuide, backStart, shouldersBackStart
 
     var title: String {
         switch self {
         case .off: "Off"
+        case .tapGuide: "Guide / Home"
+        case .holdGuide: "Hold Guide / Home"
         case .backStart: "Back + Start"
         case .shouldersBackStart: "L + R + Back + Start"
-        case .home: "Home / Guide"
         }
     }
 
-    /// Moonlight button flags that must all be down (stream input).
+    /// Moonlight button flags that must all be down.
     var moonlightMask: UInt32 {
         switch self {
         case .off: 0
+        case .tapGuide, .holdGuide: MLButton.special
         case .backStart: MLButton.back | MLButton.play
         case .shouldersBackStart: MLButton.lb | MLButton.rb | MLButton.back | MLButton.play
-        case .home: MLButton.special
         }
     }
 
-    static let holdSeconds = 1.0
+    /// How long it is held before it counts (0: as it goes down). A held combo does not fire by accident.
+    var holdSeconds: Double { self == .tapGuide ? 0 : 0.5 }
+
+    var usesGuide: Bool { self == .tapGuide || self == .holdGuide }
+
+    /// The exit combo it replaces ("exit.controller"), for a player who had chosen one.
+    static func migrating(exitCombo: String?) -> OverlayTrigger? {
+        switch exitCombo {
+        case "off": .off
+        case "backStart": .backStart
+        case "shouldersBackStart": .shouldersBackStart
+        case "home": .tapGuide
+        default: nil
+        }
+    }
 }
 
 /// The keyboard shortcut that quits the game being played.
@@ -65,16 +81,16 @@ enum KeyboardExitCombo: String, CaseIterable, Sendable {
 
 /// What a stream's input sink needs to know, copied when the game's stream starts.
 struct ExitComboSnapshot: Sendable {
-    var controller: ControllerExitCombo
+    var trigger: OverlayTrigger
     var keyboard: KeyboardExitCombo
 }
 
-/// The exit combos the player chose (Settings), persisted.
+/// The in-game menu's controller trigger and the keyboard shortcut that quits a game (Settings), persisted.
 @Observable
 @MainActor
 final class ExitCombos {
-    var controller: ControllerExitCombo {
-        didSet { UserDefaults.standard.set(controller.rawValue, forKey: "exit.controller") }
+    var trigger: OverlayTrigger {
+        didSet { UserDefaults.standard.set(trigger.rawValue, forKey: "overlay.trigger") }
     }
     var keyboard: KeyboardExitCombo {
         didSet { UserDefaults.standard.set(keyboard.rawValue, forKey: "exit.keyboard") }
@@ -82,11 +98,14 @@ final class ExitCombos {
 
     init() {
         let d = UserDefaults.standard
-        controller = d.string(forKey: "exit.controller").flatMap(ControllerExitCombo.init(rawValue:)) ?? .backStart
+        trigger = d.string(forKey: "overlay.trigger").flatMap(OverlayTrigger.init(rawValue:))
+            ?? OverlayTrigger.migrating(exitCombo: d.string(forKey: "exit.controller")) ?? .holdGuide
         keyboard = d.string(forKey: "exit.keyboard").flatMap(KeyboardExitCombo.init(rawValue:)) ?? .optionEscape
     }
 
-    var snapshot: ExitComboSnapshot { ExitComboSnapshot(controller: controller, keyboard: keyboard) }
+    var snapshot: ExitComboSnapshot { ExitComboSnapshot(trigger: trigger, keyboard: keyboard) }
+
+    static let triggerNote = "Opens a menu over the game: resume, screenshot, controllers and their batteries, the A/B X/Y swap, the library, quit. Held ones take half a second. Back is −, View or Share; Start is +, Menu or Options. On a stream it brings the launcher back (or quits a game streamed by itself). A tap of Guide may also reach the game or macOS (System Settings › Game Controllers)."
 }
 
 /// A system-wide shortcut through Carbon's hot keys: works while a game is in front, with no Accessibility or Input

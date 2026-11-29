@@ -50,35 +50,57 @@ private final class Capture: InputSink, @unchecked Sendable {
     func reset() { lock.withLock { resets += 1 } }
 }
 
-@Test func streamedGameHomeAndExitCombo() async throws {
+@Test func streamedGameHomeAndMenuTrigger() async throws {
+    // a launcher stream: Home and the trigger both bring the launcher back; neither quits
     let inner = Capture()
     let homes = Recorder(), exits = Recorder()
-    let sink = GameStreamSink(inner: inner, exit: ExitComboSnapshot(controller: .backStart, keyboard: .optionEscape),
+    let sink = GameStreamSink(inner: inner, exit: ExitComboSnapshot(trigger: .backStart, keyboard: .optionEscape),
                               onExit: { exits.add(.back, true) }, onHome: { homes.add(.menu, true) })
     sink.handle(pad(MLButton.a))
     sink.handle(pad(MLButton.special))                      // Home: back to the launcher, not sent to the game
     sink.handle(pad(MLButton.special))                      // still held: once
     sink.handle(pad())
     #expect(homes.list.count == 1)
-
-    sink.handle(pad(MLButton.back | MLButton.play))         // the exit combo, let go too early
-    try await Task.sleep(for: .milliseconds(400))
+    sink.handle(pad(MLButton.back | MLButton.play))         // the trigger, let go too early
+    try await Task.sleep(for: .milliseconds(200))
     sink.handle(pad())
-    try await Task.sleep(for: .milliseconds(900))
-    #expect(exits.list.isEmpty)
-    sink.handle(pad(MLButton.back | MLButton.play))         // held for a second: quits
-    try await Task.sleep(for: .milliseconds(1300))
-    #expect(exits.list.count == 1)
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(homes.list.count == 1)
+    sink.handle(pad(MLButton.back | MLButton.play))         // held: the launcher (the client cannot see the menu)
+    try await Task.sleep(for: .milliseconds(800))
+    #expect(homes.list.count == 2 && exits.list.isEmpty)
     let sent = inner.inputs.compactMap { if case .gamepad(let s) = $0 { return s.buttons }; return nil }
     #expect(sent.first == MLButton.a && !sent.contains { $0 & MLButton.special != 0 })
 
+    // a game streamed by itself: the held trigger quits it
+    let solo = Capture(), soloExits = Recorder()
+    let game = GameStreamSink(inner: solo, exit: ExitComboSnapshot(trigger: .backStart, keyboard: .off), onExit: { soloExits.add(.back, true) })
+    game.handle(pad(MLButton.back | MLButton.play))
+    try await Task.sleep(for: .milliseconds(800))
+    #expect(soloExits.list.count == 1)
+
+    // a tap of Guide as the trigger: at once, and the press does not reach the game
+    let tapInner = Capture(), tapHomes = Recorder()
+    let tap = GameStreamSink(inner: tapInner, exit: ExitComboSnapshot(trigger: .tapGuide, keyboard: .off),
+                             onExit: {}, onHome: { tapHomes.add(.menu, true) })
+    tap.handle(pad(MLButton.special))
+    #expect(tapHomes.list.count == 1)
+    #expect(tapInner.inputs.isEmpty)
+
     // keyboard: plain Escape reaches the game, Option-Escape quits it
     let kInner = Capture(), kExits = Recorder()
-    let keys = GameStreamSink(inner: kInner, exit: ExitComboSnapshot(controller: .off, keyboard: .optionEscape),
+    let keys = GameStreamSink(inner: kInner, exit: ExitComboSnapshot(trigger: .off, keyboard: .optionEscape),
                               onExit: { kExits.add(.back, true) })
     keys.handle(.key(vk: 0x1B, down: true, modifiers: 0))
     keys.handle(.key(vk: 0x1B, down: true, modifiers: 0x04))
     #expect(kInner.inputs.count == 1 && kExits.list.count == 1)
+}
+
+@Test func exitComboBecomesTheMenuTrigger() {
+    #expect(OverlayTrigger.migrating(exitCombo: "backStart") == .backStart)
+    #expect(OverlayTrigger.migrating(exitCombo: "home") == .tapGuide)
+    #expect(OverlayTrigger.migrating(exitCombo: "off") == .off)
+    #expect(OverlayTrigger.migrating(exitCombo: nil) == nil)
 }
 
 @MainActor

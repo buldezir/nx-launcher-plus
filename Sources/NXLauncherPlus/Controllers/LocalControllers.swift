@@ -52,6 +52,10 @@ final class LocalControllers {
     }
     var faceButtons: FaceButtonLayout { swapFaceButtons ? .label : .position }
     private(set) var pads: [LocalPad] = []
+    /// The in-game menu is open: the game gets none of these pads meanwhile (the menu does).
+    var menuOpen = false {
+        didSet { if menuOpen != oldValue { routeToGame() } }
+    }
     /// The pads GameController reads (not while SDL reads everything), for their batteries in the UI.
     private(set) var systemPads: [LocalPad] = []
     /// Every controller connected to the Mac, GameController's first.
@@ -80,15 +84,15 @@ final class LocalControllers {
         }
     }
 
-    func start(navigator: GamepadNavigator, runner: GameRunner, onExitCombo: @escaping @MainActor () -> Void) {
+    func start(navigator: GamepadNavigator, runner: GameRunner, onTrigger: @escaping @MainActor () -> Void) {
         self.navigator = navigator
         self.runner = runner
-        hub.onExitCombo = { DispatchQueue.main.async { MainActor.assumeIsolated { onExitCombo() } } }
+        hub.onTrigger = { DispatchQueue.main.async { MainActor.assumeIsolated { onTrigger() } } }
         // menu actions only while the launcher is in front, as for GameController pads
         hub.setLauncher(LauncherInputSink { [weak navigator] action, pressed in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let navigator, !pressed || NSApp.isActive else { return }
+                    guard let navigator, !pressed || navigator.listening else { return }
                     navigator.remote(action, pressed: pressed)
                 }
             }
@@ -130,7 +134,7 @@ final class LocalControllers {
         return dsu.map { (false, $0.endpoint) }
     }
 
-    func setExitCombo(_ c: ControllerExitCombo) { hub.setExitCombo(c) }
+    func setTrigger(_ t: OverlayTrigger) { hub.setTrigger(t) }
 
     // MARK: -
 
@@ -155,7 +159,8 @@ final class LocalControllers {
         log.info("controllers: \(self.backend.title, privacy: .public)")
     }
 
-    private func refreshSystemPads() {
+    /// GameController's pads and their batteries, read again (the in-game menu shows them).
+    func refreshSystemPads() {
         let list: [LocalPad] = backend == .sdl ? [] : GCController.controllers().filter { $0.extendedGamepad != nil }.map { c in
             let category = c.productCategory.lowercased()
             let kind: ControllerInfo.Kind = c.extendedGamepad is GCXboxGamepad ? .xbox
@@ -191,7 +196,7 @@ final class LocalControllers {
 
     /// The game in front gets the pads, if it was started on the Mac with an input bridge.
     private func routeToGame() {
-        guard let runner else { return }
+        guard let runner, !menuOpen else { hub.setGame(nil, key: nil); return }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let layout = faceButtons
         for s in runner.sessions.values where !s.streamed {

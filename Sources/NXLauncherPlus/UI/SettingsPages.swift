@@ -176,13 +176,13 @@ final class AppSettingsPage: BigSettingsPage {
     }
 
     private var exit: [BigRow] {
-        let section = "Exit Game"
+        let section = "In-Game Menu"
         let exits = model.exits
         return [
-            BigSettingsModel.choice("exitController", section: section, title: "Controller combo",
-                                    detail: "Hold it for a second while playing to quit the game. Back is −, View or Share; Start is +, Menu or Options.",
-                                    options: ControllerExitCombo.allCases.map { ($0, $0.title) }, current: exits.controller) { exits.controller = $0 },
-            BigSettingsModel.choice("exitKeyboard", section: section, title: "Keyboard shortcut",
+            BigSettingsModel.choice("overlayTrigger", section: section, title: "Open with",
+                                    detail: ExitCombos.triggerNote,
+                                    options: OverlayTrigger.allCases.map { ($0, $0.title) }, current: exits.trigger) { exits.trigger = $0 },
+            BigSettingsModel.choice("exitKeyboard", section: section, title: "Keyboard shortcut to quit",
                                     detail: "Quits the game in front, here or from a streaming client's keyboard.",
                                     options: KeyboardExitCombo.allCases.map { ($0, $0.title) }, current: exits.keyboard) { exits.keyboard = $0 },
         ]

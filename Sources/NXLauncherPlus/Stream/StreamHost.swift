@@ -393,7 +393,7 @@ final class StreamServer {
 
     /// A streamed game's input with the exit combo (quits the game) and, in a launcher stream, Home (back to the launcher).
     private func gameSink(_ inner: InputSink, game: Game, home: Bool) -> InputSink {
-        let exit = exitCombos?.snapshot ?? ExitComboSnapshot(controller: .backStart, keyboard: .optionEscape)
+        let exit = exitCombos?.snapshot ?? ExitComboSnapshot(trigger: .holdGuide, keyboard: .optionEscape)
         let onExit: @Sendable () -> Void = { [weak self] in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

@@ -9,17 +9,24 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
    game's settings, Y to quit a running game, ↑ to the action buttons, B to go back, LB/RB to page, Menu (Start) for
    NX Launcher+'s settings, View (Back) for full screen. With a keyboard: arrows, Return, Esc, ⌘I game settings, ⌘,
    settings, ⌃⌘F full screen, ⌘⌫ quit game, or type a letter to jump. Hints at the bottom show the connected
-   controller's buttons and can be clicked. The app's settings (library, exit combos, cloud saves, game defaults,
+   controller's buttons and can be clicked. The app's settings (library, in-game menu, controllers, cloud saves, game defaults,
    streaming) are a controller-driven page too; ⌥⌘, opens the regular Settings window.
-   - **Exit game**: hold Back+Start for a second on a controller, or press ⌥⎋, to quit the game in front and return to
-     the library. Both are configurable (L+R+Back+Start, Home/Guide; ⇧⌘⎋, ⌃⌥Q; or off). Local controllers are watched
-     in the background (the game still gets every input); the shortcut is a system hot key held only while a game
-     runs, so it needs no extra permission. They also work from a streaming client's controller and keyboard.
+   - **In-game menu**: hold Guide / Home for half a second while playing (Settings → In-Game Menu → *Open with*: tap
+     or hold Guide, Back + Start, L + R + Back + Start, or off) to open a menu over the game, full-screen games
+     included: **Resume**, **Screenshot** (the game's window as a PNG in Pictures → NX Launcher+; needs Screen
+     Recording, asked for on the first one), **Swap A/B and X/Y**, **Library** (the game keeps running) and **Quit
+     game** (press A twice). It also lists the controllers with their batteries. While it is open NX Launcher+ is the
+     active app, so the game, which reads its controllers only while in front, leaves the menu's presses alone; B,
+     the trigger again or a click outside go back to the game. Controllers are watched in the background (the game
+     still gets every input). A tap of Guide may also reach the game (nxnative's Home prompt) or macOS (System
+     Settings → Game Controllers), so holding it is the default. **⌥⎋** (or ⇧⌘⎋, ⌃⌥Q, off) quits the game in front
+     at once: a system hot key held only while a game runs, so it needs no extra permission. From a streaming client,
+     whose player cannot see the menu, the trigger brings the launcher back (or quits a game streamed by itself).
    - **Controllers macOS does not support.** Settings → Controllers → *Read controllers with*: **macOS** (the
      GameController framework only), **macOS + Flydigi** (the default: Flydigi controllers such as the Vader 5 Pro and
      Apex 6 too, read through Flydigi's own vendor HID protocol, with gyro and back paddles), or **SDL** (SDL3 reads
      every controller, Flydigi's and many other HID pads included). Such a controller drives the launcher, quits a game
-     with the exit combo, and reaches the game in front when it was started on the Mac: an nxnative game through
+     with the in-game menu, and reaches the game in front when it was started on the Mac: an nxnative game through
      NXRemote (loaded into its `dmhost` at launch), a MacNativeGames game through a DSU server of NX Launcher+'s (it
      sends only while such a controller is connected). They are players 1, 2, … in connection order, buttons, sticks
      and gyro, with the face-button setting below. With SDL, pads macOS reads too (Xbox, DualSense, …) only
@@ -128,7 +135,7 @@ signs ad-hoc instead; macOS then asks for the permissions again after every rebu
 3. Select it. The Mac shows a **Pair Device** panel; enter the PIN the client displays.
 4. Pick **NX Launcher+** to get the big-screen library on the client and drive it with the client's controller (or
    arrows/Return/Esc): starting a game switches the same stream to the game, without reconnecting. Press Home/Guide
-   to return to the library while the game keeps running, or the exit combo to quit the game; when the game quits,
+   (or the in-game menu's trigger) to return to the library while the game keeps running, and quit it there (Y); when the game quits,
    the stream returns to the library by itself. **End Stream** (in the top bar — ↑ from the action row — or in Settings → Streaming) ends the
    session from the library; a game started from it keeps running. A game's first start waits for macOS to verify the
    new build (often a minute or two): the library shows "Starting"/"Verifying", and the stream switches to the game,
