@@ -5,7 +5,8 @@ import Observation
 
 /// Turns local game controllers into menu actions for the home screen: D-pad and left stick move (with key-repeat),
 /// face buttons act, only while this app is in front. Controllers are also watched in the background for the exit
-/// combo (held for a second) that quits the game being played; the game still gets every input.
+/// combo (held for a second) that quits the game being played; the game still gets every input. Controllers read
+/// through SDL or Flydigi's protocol (LocalControllers) come in through `remote(_:pressed:)`, as a streaming client's do.
 @Observable
 @MainActor
 final class GamepadNavigator {
@@ -20,10 +21,28 @@ final class GamepadNavigator {
         case .playStation?: .playStation
         case .nintendo?: .nintendo
         case .steam?, .unknown?: .generic
-        case nil: localStyle
+        case nil:
+            switch (localStyle, extraKind) {
+            case (.none, .xbox?): .xbox
+            case (.none, .playStation?): .playStation
+            case (.none, .nintendo?): .nintendo
+            case (.none, .steam?), (.none, .unknown?): .generic
+            default: localStyle
+            }
         }
     }
     private(set) var localStyle: Style = .none
+    /// The first controller read through SDL or Flydigi's protocol: its glyphs show when GameController has none.
+    var extraKind: ControllerInfo.Kind?
+    /// Off while SDL reads the controllers, GameController's included: they would act twice.
+    var usesGameController = true {
+        didSet {
+            guard usesGameController != oldValue else { return }
+            GCController.controllers().forEach(usesGameController ? attach : detach)
+            release()
+            refreshStyle()
+        }
+    }
     /// The streaming client's controller while the stream shows the launcher: its glyphs win over local pads.
     var remoteKind: ControllerInfo.Kind?
     @ObservationIgnored var onAction: ((Action) -> Void)?
@@ -41,7 +60,10 @@ final class GamepadNavigator {
         GCController.shouldMonitorBackgroundEvents = true
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: .GCControllerDidConnect, object: nil, queue: .main) { [weak self] n in
-            MainActor.assumeIsolated { if let c = n.object as? GCController { self?.attach(c) }; self?.refreshStyle() }
+            MainActor.assumeIsolated {
+                if let self, self.usesGameController, let c = n.object as? GCController { self.attach(c) }
+                self?.refreshStyle()
+            }
         })
         observers.append(nc.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.release(); self?.refreshStyle() }
@@ -50,7 +72,8 @@ final class GamepadNavigator {
         refreshStyle()
     }
 
-    /// Input from a streaming client (LauncherInputSink): directions repeat while held, like a local pad.
+    /// Input from a streaming client or an SDL / Flydigi controller (LauncherInputSink): directions repeat while held,
+    /// like a local pad.
     func remote(_ action: Action, pressed: Bool) {
         switch action {
         case .left, .right, .up, .down: pressed ? hold(action) : letGo(action)
@@ -61,7 +84,9 @@ final class GamepadNavigator {
     /// SF Symbol for a face button on the current controller (a.circle, xmark.circle, …).
     func symbol(_ action: Action) -> String? {
         if let remoteKind { return Self.remoteSymbol(action, kind: remoteKind) }
-        guard let pad = GCController.current?.extendedGamepad ?? GCController.controllers().first?.extendedGamepad else { return nil }
+        guard usesGameController, let pad = GCController.current?.extendedGamepad ?? GCController.controllers().first?.extendedGamepad else {
+            return extraKind.flatMap { Self.remoteSymbol(action, kind: $0) }
+        }
         let button: GCControllerButtonInput? = switch action {
         case .confirm: pad.buttonA
         case .back: pad.buttonB
@@ -108,7 +133,7 @@ final class GamepadNavigator {
     }
 
     private func refreshStyle() {
-        guard let c = GCController.current ?? GCController.controllers().first, c.extendedGamepad != nil else { localStyle = .none; return }
+        guard usesGameController, let c = GCController.current ?? GCController.controllers().first, c.extendedGamepad != nil else { localStyle = .none; return }
         let category = c.productCategory.lowercased()
         localStyle = c.extendedGamepad is GCXboxGamepad ? .xbox
             : c.extendedGamepad is GCDualSenseGamepad || c.extendedGamepad is GCDualShockGamepad ? .playStation
@@ -136,6 +161,17 @@ final class GamepadNavigator {
         pad.valueChangedHandler = { [weak self] gamepad, _ in
             MainActor.assumeIsolated { self?.checkExitCombo(gamepad) }
         }
+    }
+
+    private func detach(_ controller: GCController) {
+        guard let pad = controller.extendedGamepad else { return }
+        for b in [pad.buttonA, pad.buttonB, pad.buttonX, pad.buttonY, pad.buttonMenu, pad.leftShoulder, pad.rightShoulder,
+                  pad.dpad.left, pad.dpad.right, pad.dpad.up, pad.dpad.down] + [pad.buttonOptions].compactMap({ $0 }) {
+            b.pressedChangedHandler = nil
+        }
+        pad.leftThumbstick.valueChangedHandler = nil
+        pad.valueChangedHandler = nil
+        comboTimer?.invalidate(); comboTimer = nil
     }
 
     /// Fires `onExitCombo` once the combo has been held for `ControllerExitCombo.holdSeconds`.

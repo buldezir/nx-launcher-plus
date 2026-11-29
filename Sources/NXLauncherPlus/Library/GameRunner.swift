@@ -26,12 +26,13 @@ final class GameRunner {
         let remoteSocket: String?
         /// The stream display the game plays on.
         var screen: CGDirectDisplayID? = nil
-        /// Reads its controller from the stream host's DSU server (MacNativeGames).
-        var dsu = false
+        /// The DSU server it reads a controller from (MacNativeGames): the stream host's, or LocalControllers'.
+        var dsu: String? = nil
+        /// Started from a stream: its input comes from the client.
+        var streamed = false
         let started = Date()
         let token = UUID()
         var id: String { game.id }
-        var streamed: Bool { remoteSocket != nil || dsu }
     }
 
     struct StreamOptions {
@@ -50,6 +51,9 @@ final class GameRunner {
     /// macOS shows its first-launch "Verifying…" window while a game starts.
     private(set) var verifying = false
     @ObservationIgnored var onExit: ((Game) -> Void)?
+    /// Set by the app (LocalControllers): the input bridges a game started on the Mac gets, for controllers that
+    /// macOS does not show it (SDL, Flydigi). The argument says whether it is a MacNativeGames game.
+    @ObservationIgnored var localBridge: ((Bool) -> (nxRemote: Bool, dsu: String?)?)?
     @ObservationIgnored private let defaults: GameDefaults
     @ObservationIgnored private let history: PlayHistory
 
@@ -112,13 +116,19 @@ final class GameRunner {
             }
             if let dylib = Self.remoteLibraryURL { env["DYLD_INSERT_LIBRARIES"] = dylib.path }
             else { log.error("libNXRemote.dylib not found: remote controllers will not reach the game") }
+        } else if localBridge?(false)?.nxRemote == true, let dylib = Self.remoteLibraryURL {
+            // played on the Mac: NXRemote takes the controllers read through SDL or Flydigi's protocol
+            let path = Self.remoteSocketPath(for: game)
+            socketPath = path
+            env["NXL_REMOTE_SOCK"] = path
+            env["DYLD_INSERT_LIBRARIES"] = dylib.path
         }
         p.environment = env
         p.terminationHandler = { [weak self] _ in
             Task { @MainActor in self?.ended(game) }
         }
         try p.run()
-        let s = Session(game: game, process: p, remoteSocket: socketPath, screen: stream?.screen)
+        let s = Session(game: game, process: p, remoteSocket: socketPath, screen: stream?.screen, streamed: stream != nil)
         sessions[game.id] = s
         history.started(game)
         watchStart(game, background: stream?.screen != nil)
@@ -133,7 +143,9 @@ final class GameRunner {
     private func launchMacNative(_ game: Game, stream: StreamOptions?) -> Session {
         var env = defaults.launchEnvironment(for: game)
         env.merge(defaults.cloudEnvironment(for: game)) { _, new in new }
-        if let dsu = stream?.dsu {
+        // a stream's controller, or on the Mac the controllers read through SDL or Flydigi's protocol
+        let dsu = stream.map(\.dsu) ?? localBridge?(true)?.dsu
+        if let dsu {
             env["TOTK_DSU"] = dsu
             env["TOTK_DSU_SLOT"] = "0"
         }
@@ -151,7 +163,7 @@ final class GameRunner {
         if case .on(let folder) = defaults.cloudMode(for: game) { sync = true; cloud = folder }
         else { sync = false; cloud = defaults.cloudFolder.isEmpty ? nil : defaults.cloudFolder }
         let library = game.bundleURL.deletingLastPathComponent()
-        let session = Session(game: game, process: nil, remoteSocket: nil, screen: stream?.screen, dsu: stream?.dsu != nil)
+        let session = Session(game: game, process: nil, remoteSocket: nil, screen: stream?.screen, dsu: dsu, streamed: stream != nil)
         sessions[game.id] = session
         history.started(game)
         watchStart(game, background: background)

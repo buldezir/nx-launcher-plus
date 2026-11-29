@@ -167,10 +167,33 @@ private struct GeneralSettings: View {
                 Text("Quits the game in front and brings the library back. Hold the controller combo for a second (Back is −, View or Share; Start is +, Menu or Options). Both also work from a streaming client.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            ControllerSettings(controllers: model.controllers)
             Text("A game's Settings… edits its own launch options, the same ones its Option-click window in Finder shows. Settings › Defaults sets them for every game.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct ControllerSettings: View {
+    @Bindable var controllers: LocalControllers
+
+    var body: some View {
+        Section {
+            Picker("Read controllers with", selection: $controllers.backend) {
+                ForEach(ControllerBackend.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            ForEach(controllers.pads) { pad in
+                LabeledContent(pad.name) {
+                    Text(pad.summary).foregroundStyle(pad.problem == nil ? .secondary : Color.orange)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+        } header: {
+            Text("Controllers")
+        } footer: {
+            Text(controllers.backendNote).font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

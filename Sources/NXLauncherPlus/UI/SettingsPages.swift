@@ -155,7 +155,7 @@ final class AppSettingsPage: BigSettingsPage {
     var subtitle: String { "NX Launcher+" }
     var icon: NSImage { NSApp.applicationIconImage }
 
-    var rows: [BigRow] { library + exit + cloud + gameDefaults + streaming + more }
+    var rows: [BigRow] { library + exit + controllers + cloud + gameDefaults + streaming + more }
 
     private var library: [BigRow] {
         let section = "Library"
@@ -186,6 +186,16 @@ final class AppSettingsPage: BigSettingsPage {
                                     detail: "Quits the game in front, here or from a streaming client's keyboard.",
                                     options: KeyboardExitCombo.allCases.map { ($0, $0.title) }, current: exits.keyboard) { exits.keyboard = $0 },
         ]
+    }
+
+    private var controllers: [BigRow] {
+        let section = "Controllers"
+        let c = model.controllers
+        var r = [BigSettingsModel.choice("controllerBackend", section: section, title: "Read controllers with", detail: c.backendNote,
+                                         options: ControllerBackend.allCases.map { ($0, $0.title) }, current: c.backend) { c.backend = $0 }]
+        r += c.pads.map { BigRow(id: "pad.\($0.id)", section: section, title: $0.name, value: $0.problem == nil ? "Connected" : "No input",
+                                 detail: $0.summary) }
+        return r
     }
 
     private var cloud: [BigRow] {

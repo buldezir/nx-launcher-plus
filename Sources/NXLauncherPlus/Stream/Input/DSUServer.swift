@@ -21,6 +21,10 @@ final class DSUServer: @unchecked Sendable {
     }
 
     let port: UInt16
+    /// A stream's server always has its controller. A local one (LocalControllers) has one only while a pad is
+    /// attached: otherwise it sends nothing, and the game lets go of its DSU pad and keeps its own controllers.
+    let alwaysConnected: Bool
+    private var hasPad = false
     private let fd: Int32
     private let lock = NSLock()
     private var pad = Pad()
@@ -34,7 +38,8 @@ final class DSUServer: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
 
     /// Binds the first free port from 26760 (the protocol's usual one) on 127.0.0.1.
-    init() throws {
+    init(alwaysConnected: Bool = true) throws {
+        self.alwaysConnected = alwaysConnected
         let sock = socket(AF_INET, SOCK_DGRAM, 0)
         guard sock >= 0 else { throw StreamError("DSU: no socket") }
         var bound: UInt16?
@@ -70,7 +75,7 @@ final class DSUServer: @unchecked Sendable {
     var endpoint: String { "127.0.0.1:\(port)" }
 
     func update(_ p: Pad) {
-        let changed = lock.withLock { () -> Bool in defer { pad = p }; return pad != p }
+        let changed = lock.withLock { () -> Bool in defer { pad = p; hasPad = true }; return pad != p || !hasPad }
         if changed { queue.async { [weak self] in self?.broadcast() } }
     }
 
@@ -85,7 +90,7 @@ final class DSUServer: @unchecked Sendable {
 
     /// Nothing held, sticks centered, no motion.
     func clear() {
-        lock.withLock { pad = Pad(); motion = nil; motionStamp = 0 }
+        lock.withLock { pad = Pad(); motion = nil; motionStamp = 0; hasPad = false }
         queue.async { [weak self] in self?.broadcast() }
     }
 
@@ -114,7 +119,7 @@ final class DSUServer: @unchecked Sendable {
         let (targets, packet) = lock.withLock { () -> ([sockaddr_in], [UInt8]) in
             let now = Date()
             clients = clients.filter { now.timeIntervalSince($0.value.seen) < 5 }
-            guard !clients.isEmpty else { return ([], []) }
+            guard !clients.isEmpty, alwaysConnected || hasPad else { return ([], []) }
             sequence &+= 1
             return (clients.values.map(\.addr), Self.packet(pad: pad, motion: motion, stamp: motionStamp, sequence: sequence))
         }

@@ -10,6 +10,13 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "$BIN/NXLauncherPlus" "$APP/Contents/MacOS/"
 cp "$BIN/libNXRemote.dylib" "$APP/Contents/Frameworks/"
+# SDL3 (zlib license; `brew install sdl3`), for controllers macOS does not read: bundled, so the app runs without Homebrew
+SDL_LIB=$(otool -L "$APP/Contents/MacOS/NXLauncherPlus" | awk '/libSDL3/ { print $1; exit }')
+if [[ -z "$SDL_LIB" ]]; then echo "NXLauncherPlus does not link SDL3" >&2; exit 1; fi
+cp -L "$SDL_LIB" "$APP/Contents/Frameworks/libSDL3.0.dylib"
+chmod u+w "$APP/Contents/Frameworks/libSDL3.0.dylib"
+install_name_tool -id @rpath/libSDL3.0.dylib "$APP/Contents/Frameworks/libSDL3.0.dylib" 2>/dev/null
+install_name_tool -change "$SDL_LIB" @executable_path/../Frameworks/libSDL3.0.dylib "$APP/Contents/MacOS/NXLauncherPlus"
 cp Resources/Info.plist "$APP/Contents/"
 # App icon: the Icon Composer document compiles to Assets.car (Liquid Glass) plus AppIcon.icns for older consumers
 xcrun actool --compile "$APP/Contents/Resources" --platform macosx --minimum-deployment-target 26.0 --app-icon AppIcon \
@@ -25,5 +32,6 @@ else
   SIGN=(--sign "NX Launcher+ Local Signing" --keychain "$KC")
 fi
 codesign --force "${SIGN[@]}" "$APP/Contents/Frameworks/libNXRemote.dylib"
+codesign --force "${SIGN[@]}" "$APP/Contents/Frameworks/libSDL3.0.dylib"
 codesign --force "${SIGN[@]}" --entitlements Resources/NXLauncherPlus.entitlements "$APP"
 echo "built $APP"

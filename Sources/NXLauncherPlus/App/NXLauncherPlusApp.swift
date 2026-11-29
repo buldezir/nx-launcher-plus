@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { AppModel.shared.server.stop() }
+        MainActor.assumeIsolated { AppModel.shared.server.stop(); AppModel.shared.controllers.stop() }
     }
 }
 
@@ -76,6 +76,7 @@ final class AppModel {
     let history = PlayHistory()
     let gamepad = GamepadNavigator()
     let exits = ExitCombos()
+    let controllers = LocalControllers()
     let cloudDownloader: CloudSaveDownloader
     @ObservationIgnored private let hotKey = GlobalHotKey()
     let runner: GameRunner
@@ -91,6 +92,7 @@ final class AppModel {
         library.onChange = { [defaults] _ in defaults.applyAll() }
         gamepad.onExitCombo = { [unowned self] in exitFrontGame(from: "controller") }
         hotKey.onPress = { [unowned self] in exitFrontGame(from: "keyboard") }
+        runner.localBridge = { [unowned self] macNative in controllers.launchBridge(macNative: macNative) }
         observeExitCombos()
     }
 
@@ -123,6 +125,7 @@ final class AppModel {
 
     private func applyExitCombos() {
         gamepad.exitCombo = exits.controller
+        controllers.setExitCombo(exits.controller)
         let playing = library.games.contains { runner.isRunning($0) }
         hotKey.set(playing ? exits.keyboard.carbon : nil)
     }
@@ -130,6 +133,9 @@ final class AppModel {
     func start() {
         defaults.applyAll()
         cloudDownloader.start()
+        controllers.start(navigator: gamepad, runner: runner, faceButtons: { [server] in server.config.faceButtons }) { [unowned self] in
+            exitFrontGame(from: "controller")
+        }
         if server.enabled { server.start() }
     }
 

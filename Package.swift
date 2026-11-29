@@ -38,9 +38,16 @@ let package = Package(
             path: "Sources/CVirtualDisplay",
             linkerSettings: [.linkedFramework("CoreGraphics")]
         ),
+        // SDL3 from Homebrew (`brew install sdl3`), for controllers macOS's GameController framework does not read
+        .systemLibrary(
+            name: "CSDL3",
+            path: "Sources/CSDL3",
+            pkgConfig: "sdl3",
+            providers: [.brew(["sdl3"])]
+        ),
         .executableTarget(
             name: "NXLauncherPlus",
-            dependencies: ["CEnet", "CNanors", "CVirtualDisplay"],
+            dependencies: ["CEnet", "CNanors", "CVirtualDisplay", "CSDL3"],
             path: "Sources/NXLauncherPlus",
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
@@ -49,6 +56,7 @@ let package = Package(
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("CoreMedia"),
                 .linkedFramework("GameController"),
+                .linkedFramework("IOKit"),
             ]
         ),
         .testTarget(

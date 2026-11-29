@@ -473,7 +473,7 @@ final class StreamServer {
         if let sock = session?.remoteSocket ?? runner.sessions[game.id]?.remoteSocket ?? (GameInputSink.isAlive(bridge) ? bridge : nil) {
             return (target, GameInputSink(socketPath: sock, faceButtons: faceButtons))
         }
-        if session?.dsu == true, let dsu = dsuServer {
+        if let endpoint = session?.dsu, let dsu = dsuServer, dsu.endpoint == endpoint {
             // the game never has the keyboard: system-wide keys would reach the Mac's front app
             return (target, DSUInputSink(server: dsu, keyboardMouse: nil, faceButtons: faceButtons))
         }

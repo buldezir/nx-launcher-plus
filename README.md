@@ -14,7 +14,18 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
    - **Exit game**: hold Back+Start for a second on a controller, or press ⌥⎋, to quit the game in front and return to
      the library. Both are configurable (L+R+Back+Start, Home/Guide; ⇧⌘⎋, ⌃⌥Q; or off). Local controllers are watched
      in the background (the game still gets every input); the shortcut is a system hot key held only while a game
-     runs, so it needs no extra permission. They also work from a streaming client's controller and keyboard. **Settings** (X) opens the game's own launch
+     runs, so it needs no extra permission. They also work from a streaming client's controller and keyboard.
+   - **Controllers macOS does not support.** Settings → Controllers → *Read controllers with*: **macOS** (the
+     GameController framework only), **macOS + Flydigi** (the default: Flydigi controllers such as the Vader 5 Pro and
+     Apex 6 too, read through Flydigi's own vendor HID protocol, with gyro and back paddles), or **SDL** (SDL3 reads
+     every controller, Flydigi's and many other HID pads included). Such a controller drives the launcher, quits a game
+     with the exit combo, and reaches the game in front when it was started on the Mac: an nxnative game through
+     NXRemote (loaded into its `dmhost` at launch), a MacNativeGames game through a DSU server of NX Launcher+'s (it
+     sends only while such a controller is connected). They are players 1, 2, … in connection order, buttons, sticks
+     and gyro, with the face-button setting from Streaming. With SDL, pads macOS reads too (Xbox, DualSense, …) only
+     drive the launcher, since games read them themselves. A Flydigi controller sends its input only with "Allow
+     third-party apps to take over mappings" on in Flydigi Space Station; Settings says so when it is off. While NX
+     Launcher+ holds a Flydigi controller its XInput side is quiet; quitting the app lets it go. **Settings** (X) opens the game's own launch
    options from its `dm/launcher.json` as a full-screen list made for a controller: ↑↓ pick, ←→ change, A cycles,
    Y returns a setting to the default, B closes. They are stored where `nxnative` reads them (`org.nxnative.<titleid>`
    defaults).
@@ -71,7 +82,9 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
 open "build/NX Launcher+.app"
 ```
 
-`CONFIG=debug ./scripts/build-app.sh` builds a debug bundle. Requires Xcode 27 / Swift 6. The app icon is an Icon
+`CONFIG=debug ./scripts/build-app.sh` builds a debug bundle. Requires Xcode 27 / Swift 6 and SDL3 (`brew install sdl3`),
+which the script copies into the app. Homebrew's SDL is built for the Mac it was installed on, so the bundle needs
+that macOS version or later. The app icon is an Icon
 Composer document, `Resources/AppIcon.icon`; `actool` compiles it into the bundle (Liquid Glass `Assets.car` plus
 `AppIcon.icns`). Edit it in Xcode's Icon Composer.
 
