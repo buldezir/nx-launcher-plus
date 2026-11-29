@@ -19,6 +19,8 @@ struct LibraryView: View {
     @State private var topIndex = 0
     @State private var settingsModel: BigSettingsModel?
     @State private var isFullScreen = false
+    /// Bumped when displays come and go or the window changes display: the "Move to" button follows.
+    @State private var displaysChanged = 0
     @FocusState private var keyboardFocus: Bool
     @AppStorage("ui.startFullScreen") private var startFullScreen = false
     @Environment(\.openWindow) private var openWindow
@@ -82,6 +84,13 @@ struct LibraryView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { n in
             if (n.object as? NSWindow) == LibraryWindow.find() { isFullScreen = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            displaysChanged += 1
+            topIndex = min(topIndex, max(0, topItems.count - 1))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification)) { n in
+            if (n.object as? NSWindow) == LibraryWindow.find() { displaysChanged += 1 }
         }
     }
 
@@ -206,6 +215,12 @@ struct LibraryView: View {
         if server.launcherStreaming {
             list.append(TopItem(id: "endStream", title: "End Stream", symbol: "xmark.circle.fill", destructive: true) {
                 server.endLauncherStream()
+            })
+        }
+        _ = displaysChanged
+        if !server.launcherStreaming, let next = LauncherDisplay.next {
+            list.append(TopItem(id: "display", title: "Move to \(LauncherDisplay.name(next))", symbol: "display.2") {
+                Task { await LauncherDisplay.moveLibrary(to: next); displaysChanged += 1 }
             })
         }
         list.append(TopItem(id: "settings", title: nil, symbol: "gearshape.fill") { openAppSettings() })

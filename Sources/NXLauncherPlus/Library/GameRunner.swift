@@ -56,6 +56,8 @@ final class GameRunner {
     @ObservationIgnored var localBridge: ((Bool) -> (nxRemote: Bool, dsu: String?)?)?
     /// Set by the app: how games get Xbox and PlayStation controllers' face buttons (LocalControllers.swapFaceButtons).
     @ObservationIgnored var faceButtons: () -> FaceButtonLayout = { .position }
+    /// Set by the app: the display a game played on the Mac opens on (the library's, with more than one display).
+    @ObservationIgnored var preferredDisplay: (() -> CGDirectDisplayID?)?
     @ObservationIgnored private let defaults: GameDefaults
     @ObservationIgnored private let history: PlayHistory
 
@@ -90,7 +92,9 @@ final class GameRunner {
             if existing.screen == nil { activate(game) }
             return existing
         }
-        if game.mng != nil { return launchMacNative(game, stream: stream) }
+        // played on the Mac with more than one display: on the library's
+        let display = stream == nil ? preferredDisplay?() : nil
+        if game.mng != nil { return launchMacNative(game, stream: stream, display: display) }
         let p = Process()
         p.executableURL = game.launcherURL
         p.arguments = ["--no-launcher"]
@@ -118,7 +122,10 @@ final class GameRunner {
             }
             if let dylib = Self.remoteLibraryURL { env["DYLD_INSERT_LIBRARIES"] = dylib.path }
             else { log.error("libNXRemote.dylib not found: remote controllers will not reach the game") }
-        } else if localBridge?(false)?.nxRemote == true, let dylib = Self.remoteLibraryURL {
+        } else if let display {
+            env["DM_SCREEN"] = "\(display)"   // dmhost opens its window there (moved there later if it does not)
+        }
+        if stream == nil, localBridge?(false)?.nxRemote == true, let dylib = Self.remoteLibraryURL {
             // played on the Mac: NXRemote takes the controllers read through SDL or Flydigi's protocol
             let path = Self.remoteSocketPath(for: game)
             socketPath = path
@@ -142,7 +149,7 @@ final class GameRunner {
         let s = Session(game: game, process: p, remoteSocket: socketPath, screen: stream?.screen, streamed: stream != nil)
         sessions[game.id] = s
         history.started(game)
-        watchStart(game, background: stream?.screen != nil)
+        watchStart(game, background: stream?.screen != nil, display: display)
         log.info("started \(game.name, privacy: .public) (\(game.id, privacy: .public)) streamed=\(stream != nil)")
         return s
     }
@@ -151,7 +158,7 @@ final class GameRunner {
     /// old saves are where it reads them. A streamed one gets the client's controller from the DSU server and opens in
     /// the background, taking controller input there (`TOTK_ASSUME_FOCUS`: it holds only while the window never becomes
     /// key, so the app must not be activated).
-    private func launchMacNative(_ game: Game, stream: StreamOptions?) -> Session {
+    private func launchMacNative(_ game: Game, stream: StreamOptions?, display: CGDirectDisplayID?) -> Session {
         var env = defaults.launchEnvironment(for: game)
         env.merge(defaults.cloudEnvironment(for: game)) { _, new in new }
         // its own controllers by label, while its controller type is Auto (the DSU pad gets the layout from its sink)
@@ -180,7 +187,7 @@ final class GameRunner {
         let session = Session(game: game, process: nil, remoteSocket: nil, screen: stream?.screen, dsu: dsu, streamed: stream != nil)
         sessions[game.id] = session
         history.started(game)
-        watchStart(game, background: background, fullScreen: fullScreen)
+        watchStart(game, background: background, fullScreen: fullScreen, display: display)
         log.info("starting \(game.name, privacy: .public) (\(game.id, privacy: .public)) with \(env.keys.sorted().joined(separator: " "), privacy: .public)")
         Task { @MainActor in
             if let mng = game.mng { await Task.detached { mng.declineShaderContributionIfUnasked() }.value }
@@ -237,7 +244,7 @@ final class GameRunner {
     /// Follows a start until the game's window shows (then brings the game to the front) or nxnative gives up. The first
     /// start of a new build can take a while: macOS verifies the app before it runs. A game started in the `background`
     /// stays there: if it put itself in front (dmhost does), the app that was in front gets it back.
-    private func watchStart(_ game: Game, background: Bool = false, fullScreen: Bool = false) {
+    private func watchStart(_ game: Game, background: Bool = false, fullScreen: Bool = false, display: CGDirectDisplayID? = nil) {
         starting[game.id] = Date()
         let front = background ? NSWorkspace.shared.frontmostApplication : nil
         Task { @MainActor in
@@ -246,7 +253,16 @@ final class GameRunner {
                 if let host = hostApp(for: game), Self.hasWindow(pid: host.processIdentifier) {
                     if !background {
                         host.activate()
-                        if fullScreen { Task { await enterFullScreen(game, pid: host.processIdentifier) } }
+                        let pid = host.processIdentifier
+                        if display != nil || fullScreen {
+                            Task {
+                                if let display {
+                                    await place(game, pid: pid, on: display)
+                                    await bringForward(game, host: host)
+                                }
+                                if fullScreen { await enterFullScreen(game, pid: pid) }
+                            }
+                        }
                     }
                     else if let front, front != host { Task { await keepBehind(game, host: host, front: front) } }
                     return
@@ -256,6 +272,36 @@ final class GameRunner {
                 try? await Task.sleep(for: .milliseconds(300))
             }
         }
+    }
+
+    /// Puts a game played on the Mac on the library's display, if it did not open there (MacNativeGames builds open on
+    /// the main display; dmhost is told with `DM_SCREEN`). A game already in full screen elsewhere stays there.
+    private func place(_ game: Game, pid: pid_t, on display: CGDirectDisplayID) async {
+        if GameWindowPlacement.isOn(display, pid: pid) { return }
+        let name = NSScreen.screens.first { $0.displayID == display }?.localizedName ?? "display \(display)"
+        if await GameWindowPlacement.move(pid: pid, to: display) {
+            log.info("\(game.name, privacy: .public) moved to \(name, privacy: .public), the library's display")
+        } else {
+            log.error("\(game.name, privacy: .public) could not be moved to \(name, privacy: .public): \(AXIsProcessTrusted() ? "the window did not move" : "Accessibility is not allowed", privacy: .public)")
+        }
+    }
+
+    /// After a move the game can be left behind the library, or on a Space of its display that does not show (behind
+    /// the library's full screen): activating it again from the front shows its Space. NX Launcher+ comes forward
+    /// first, since macOS lets only the app in front hand activation on.
+    private func bringForward(_ game: Game, host: NSRunningApplication) async {
+        let pid = host.processIdentifier
+        for attempt in 0..<4 {
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            if front && GameWindowPlacement.isOnScreen(pid: pid) { return }
+            log.info("\(game.name, privacy: .public) not in view after the move (front: \(front), try \(attempt + 1)): activating it again")
+            NSApp.comeToFront()
+            try? await Task.sleep(for: .milliseconds(150))
+            host.activate()
+            GameWindowPlacement.raise(pid: pid)
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        log.error("\(game.name, privacy: .public) is still not in view on its display")
     }
 
     /// A MacNativeGames game's Display mode: it opens in a window whatever it is told.

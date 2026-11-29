@@ -99,6 +99,7 @@ final class AppModel {
         hotKey.onPress = { [unowned self] in exitFrontGame(from: "keyboard") }
         runner.localBridge = { [unowned self] macNative in controllers.launchBridge(macNative: macNative) }
         runner.faceButtons = { [unowned self] in controllers.faceButtons }
+        runner.preferredDisplay = { LauncherDisplay.preferredDisplay }
         observeExitCombos()
     }
 
@@ -134,18 +135,8 @@ final class AppModel {
     }
 
     func showLibrary() {
-        Self.comeToFront()
+        NSApp.comeToFront()
         if let w = LibraryWindow.find() { w.makeKeyAndOrderFront(nil) } else { openLibrary?() }
-    }
-
-    /// Brings the app to the front even from the background (a controller button, not a click): macOS's cooperative
-    /// `activate()` only works while another app yields, so ask through the app's own Accessibility element, which
-    /// any app may set on itself.
-    static func comeToFront() {
-        NSApp.activate()
-        guard !NSApp.isActive else { return }
-        let r = AXUIElementSetAttributeValue(AXUIElementCreateApplication(getpid()), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        if r != .success { log.info("coming to the front failed (AX \(r.rawValue))") }
     }
 
     /// Keeps the controller combo current and holds the keyboard shortcut only while a game runs.
@@ -218,5 +209,17 @@ final class AppModel {
         panel.prompt = "Use Folder"
         panel.message = "Choose the folder NX2Apple builds Mac games into."
         if panel.runModal() == .OK, let url = panel.url { library.folder = url }
+    }
+}
+
+extension NSApplication {
+    /// Brings the app to the front even from the background (a controller button, not a click): macOS's cooperative
+    /// `activate()` only works while another app yields, so ask through the app's own Accessibility element, which
+    /// any app may set on itself.
+    func comeToFront() {
+        activate()
+        guard !isActive else { return }
+        let r = AXUIElementSetAttributeValue(AXUIElementCreateApplication(getpid()), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        if r != .success { log.info("coming to the front failed (AX \(r.rawValue))") }
     }
 }

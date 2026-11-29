@@ -55,6 +55,30 @@ enum GameWindowPlacement {
         throw StreamError("The game's window could not be moved to the stream display")
     }
 
+    /// Moves the game's window onto `display`, centred in its visible area at its own size (smaller if it does not fit),
+    /// for a game played on the Mac on the library's display. Before full screen: a full-screen window cannot be moved.
+    /// Tries for a few seconds while the window settles; false without Accessibility or when the game refuses.
+    static func move(pid: pid_t, to display: CGDirectDisplayID) async -> Bool {
+        guard AXIsProcessTrusted(), let screen = NSScreen.screens.first(where: { $0.displayID == display }),
+              let primary = NSScreen.screens.first else { return false }
+        let visible = screen.visibleFrame
+        for _ in 0..<15 {
+            if isOn(display, pid: pid) { return true }
+            if let w = standardWindow(pid), let f = windowFrame(pid) {
+                var size = CGSize(width: min(f.width, visible.width), height: min(f.height, visible.height))
+                // Accessibility counts from the top-left of the main display, AppKit from its bottom-left
+                var origin = CGPoint(x: visible.midX - size.width / 2,
+                                     y: primary.frame.maxY - visible.midY - size.height / 2)
+                if let v = AXValueCreate(.cgPoint, &origin) { AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, v) }
+                if size != f.size, let v = AXValueCreate(.cgSize, &size) {
+                    AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return isOn(display, pid: pid)
+    }
+
     /// Brings the game's window in front of the other windows without making the game the active app.
     static func raise(pid: pid_t) {
         guard AXIsProcessTrusted(), let w = standardWindow(pid) else { return }
@@ -78,6 +102,10 @@ enum GameWindowPlacement {
         return false
     }
 
+    /// Whether the game's window shows: on the current Space of its display, not on one behind another app's full
+    /// screen.
+    static func isOnScreen(pid: pid_t) -> Bool { windowFrame(pid, onScreenOnly: true) != nil }
+
     /// Whether the game's window is on `display`.
     static func isOn(_ display: CGDirectDisplayID, pid: pid_t) -> Bool {
         guard let f = windowFrame(pid) else { return false }
@@ -96,8 +124,8 @@ enum GameWindowPlacement {
     }
 
     /// The game's largest normal window, from the window server.
-    private static func windowFrame(_ pid: pid_t) -> CGRect? {
-        let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    static func windowFrame(_ pid: pid_t, onScreenOnly: Bool = false) -> CGRect? {
+        let list = CGWindowListCopyWindowInfo([onScreenOnly ? .optionOnScreenOnly : .optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return list.compactMap { w -> CGRect? in
             guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
                   let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d),

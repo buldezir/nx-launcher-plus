@@ -174,13 +174,8 @@ final class GameOverlay {
 
     /// The display the game's window is on (else the main one).
     private static func screen(of pid: pid_t) -> NSScreen {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let frame = list.compactMap { w -> CGRect? in
-            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-                  let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d) else { return nil }
-            return r
-        }.max { $0.width * $0.height < $1.width * $1.height }
-        if let frame {
+        // the window that shows; else wherever it is (on a Space that does not show)
+        if let frame = GameWindowPlacement.windowFrame(pid, onScreenOnly: true) ?? GameWindowPlacement.windowFrame(pid) {
             let mid = CGPoint(x: frame.midX, y: frame.midY)
             if let s = NSScreen.screens.first(where: { $0.displayID.map { CGDisplayBounds($0).contains(mid) } ?? false }) { return s }
         }

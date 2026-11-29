@@ -29,10 +29,10 @@ final class StreamDisplays {
     /// The game display, while there is one.
     var gameDisplayID: CGDirectDisplayID? { game?.displayID ?? leftover }
 
-    private static let vendor: UInt32 = 0x4E58, product: UInt32 = 0x4C50
+    nonisolated private static let vendor: UInt32 = 0x4E58, product: UInt32 = 0x4C50
     /// serial 3 first: test builds that played games full screen left empty full-screen Spaces with serial 2, and macOS
     /// brings a display's Spaces back with it
-    private static let gameSerials: [UInt32] = [3, 4, 5, 6, 7]
+    nonisolated private static let gameSerials: [UInt32] = [3, 4, 5, 6, 7]
 
     /// The game display in `mode` (made, or changed to that mode).
     func gameDisplay(_ mode: Mode) async throws -> CGDirectDisplayID {
@@ -94,9 +94,13 @@ final class StreamDisplays {
 
     /// A game display with our identity that macOS has online, though no object of ours owns it.
     private static func onlineGameDisplay() -> CGDirectDisplayID? {
-        onlineDisplays().first {
-            CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == product && gameSerials.contains(CGDisplaySerialNumber($0))
-        }
+        onlineDisplays().first(where: isStreamDisplay)
+    }
+
+    /// One of our stream (game) displays, ours now or left over: not a display to show the library or a game on locally.
+    /// The desktop display that stands in for a missing monitor is not one.
+    nonisolated static func isStreamDisplay(_ id: CGDirectDisplayID) -> Bool {
+        CGDisplayVendorNumber(id) == vendor && CGDisplayModelNumber(id) == product && gameSerials.contains(CGDisplaySerialNumber(id))
     }
 
     // MARK: the Dock
