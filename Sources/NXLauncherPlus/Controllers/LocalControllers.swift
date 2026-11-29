@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import GameController
 import Observation
 
 /// What reads the Mac's own controllers.
@@ -43,6 +44,10 @@ final class LocalControllers {
         }
     }
     private(set) var pads: [LocalPad] = []
+    /// The pads GameController reads (not while SDL reads everything), for their batteries in the UI.
+    private(set) var systemPads: [LocalPad] = []
+    /// Every controller connected to the Mac, GameController's first.
+    var connected: [LocalPad] { systemPads + pads }
     /// SDL could not start.
     private(set) var problem: String?
 
@@ -56,6 +61,7 @@ final class LocalControllers {
     @ObservationIgnored private var activity: NSObjectProtocol?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var batteryTimer: Timer?
 
     init() {
         backend = UserDefaults.standard.string(forKey: "controllers.backend").flatMap(ControllerBackend.init(rawValue:)) ?? .systemFlydigi
@@ -83,6 +89,15 @@ final class LocalControllers {
         observers.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.routeToGame() }
         })
+        for name in [Notification.Name.GCControllerDidConnect, .GCControllerDidDisconnect] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshSystemPads() }
+            })
+        }
+        // GameController's battery changes without a notification; a minute apart is plenty
+        batteryTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshSystemPads() }
+        }
         started = true
         observeSessions()
         apply()
@@ -128,7 +143,20 @@ final class LocalControllers {
                 navigator?.usesGameController = true
             }
         }
+        refreshSystemPads()
         log.info("controllers: \(self.backend.title, privacy: .public)")
+    }
+
+    private func refreshSystemPads() {
+        let list: [LocalPad] = backend == .sdl ? [] : GCController.controllers().filter { $0.extendedGamepad != nil }.map { c in
+            let category = c.productCategory.lowercased()
+            let kind: ControllerInfo.Kind = c.extendedGamepad is GCXboxGamepad ? .xbox
+                : c.extendedGamepad is GCDualSenseGamepad || c.extendedGamepad is GCDualShockGamepad ? .playStation
+                : category.contains("switch") || category.contains("joy-con") || category.contains("nintendo") ? .nintendo : .unknown
+            return LocalPad(id: UInt64(UInt(bitPattern: ObjectIdentifier(c).hashValue)), name: c.vendorName ?? c.productCategory,
+                            kind: kind, motion: c.motion != nil, systemVisible: true, battery: ControllerBattery.gameController(c.battery))
+        }
+        if list != systemPads { systemPads = list }
     }
 
     private func padsChanged(_ list: [LocalPad]) {
@@ -174,6 +202,12 @@ final class LocalControllers {
 }
 
 extension LocalPad {
+    /// Settings' value column: the battery when it tells, else whether it gives input.
+    var statusValue: String {
+        if problem != nil { return "No input" }
+        return battery.map { "Battery \($0.text)" } ?? "Connected"
+    }
+
     /// What it does, for Settings.
     var summary: String {
         if let problem { return problem }

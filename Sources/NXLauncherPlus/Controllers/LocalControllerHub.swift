@@ -11,6 +11,7 @@ struct LocalPad: Identifiable, Equatable, Sendable {
     var systemVisible = false
     /// Why it gives no input, for Settings (Flydigi's third-party access is off, the controller is off).
     var problem: String?
+    var battery: ControllerBattery?
 }
 
 /// One controller's buttons and axes in Moonlight's XInput layout: face buttons by position (south = A), sticks

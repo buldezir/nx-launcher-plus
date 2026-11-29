@@ -149,3 +149,32 @@ private final class Recorder: InputSink, @unchecked Sendable {
     while receives() {}   // what was already on its way
     #expect(!receives())
 }
+
+@Test func flydigiBattery() {
+    // the captured info reply: on battery, level 5 → 100%
+    #expect(ControllerBattery.flydigi(0x05, model: 130) == ControllerBattery(percent: 100, state: .discharging))
+    #expect(ControllerBattery.flydigi(0x13, model: 130) == ControllerBattery(percent: 60, state: .charging))
+    #expect(ControllerBattery.flydigi(0x13, model: 150)?.percent == 30)   // Apex 6 counts tenths
+    #expect(ControllerBattery.flydigi(0x20, model: 130)?.state == .full)
+    #expect(ControllerBattery.flydigi(0x71, model: 130) == nil)
+    #expect(ControllerBattery.flydigi(0x01, model: 130)?.isLow == true)
+}
+
+@Test func moonlightBatteryEvent() {
+    var b = Data(); b.appendBE(UInt32(8)); b.appendLE(UInt32(0x5500_0007)); b.append(contentsOf: [2, 0x03, 45, 0])
+    guard case .battery(let index, let battery)? = InputParser.parse(b) else { Issue.record("not a battery event"); return }
+    #expect(index == 2)
+    #expect(battery == ControllerBattery(percent: 45, state: .charging))
+    #expect(battery?.text == "45% · charging")
+    #expect(ControllerBattery.moonlight(state: 0x01, percent: 0xFF) == nil)               // no battery
+    #expect(ControllerBattery.moonlight(state: 0x02, percent: 0xFF)?.text == "On battery")
+    #expect(ControllerBattery.moonlight(state: 0x05, percent: 0xFF)?.percent == 100)
+}
+
+@Test func batterySymbolFollowsLevel() {
+    #expect(ControllerBattery(percent: 90, state: .discharging).symbol == "battery.100percent")
+    #expect(ControllerBattery(percent: 40, state: .discharging).symbol == "battery.50percent")
+    #expect(ControllerBattery(percent: 5, state: .discharging).symbol == "battery.0percent")
+    #expect(ControllerBattery(percent: 5, state: .charging).symbol == "battery.100percent.bolt")
+    #expect(ControllerBattery(percent: 140, state: .discharging).percent == 100)
+}

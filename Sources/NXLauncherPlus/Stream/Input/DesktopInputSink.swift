@@ -64,7 +64,7 @@ final class DesktopInputSink: InputSink, @unchecked Sendable {
             case .move, .hover: postMove(to: p, dx: 0, dy: 0)
             case .up, .cancel, .cancelAll: if buttonsDown.contains(1) { handle(.mouseButton(button: 1, down: false)) }
             }
-        case .gamepad, .gamepadArrival, .motion:
+        case .gamepad, .gamepadArrival, .motion, .battery:
             break
         }
     }

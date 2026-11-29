@@ -51,6 +51,17 @@ struct StreamPanel: View {
     }
 }
 
+/// A battery icon and its level, orange when low.
+struct BatteryLabel: View {
+    let battery: ControllerBattery
+
+    var body: some View {
+        Label(battery.text, systemImage: battery.symbol)
+            .foregroundStyle(battery.isLow ? Color.orange : .secondary)
+            .help("Battery: \(battery.text)")
+    }
+}
+
 struct ControllerRow: View {
     let info: ControllerInfo
 
@@ -62,6 +73,7 @@ struct ControllerRow: View {
             if !info.featureSummary.isEmpty {
                 Text("· \(info.featureSummary)").font(.caption).foregroundStyle(.secondary)
             }
+            if let b = info.battery { BatteryLabel(battery: b).font(.caption) }
         }
         .lineLimit(1)
     }
@@ -82,7 +94,9 @@ struct StreamMenu: View {
 
     var body: some View {
         Text(server.statusText)
-        ForEach(server.controllers) { c in Text("Player \(c.index + 1): \(c.kindName)") }
+        ForEach(server.controllers) { c in
+            Text("Player \(c.index + 1): \(c.kindName)\(c.battery.map { " · battery \($0.text)" } ?? "")")
+        }
         if server.isStreaming { Button("End Stream") { server.endSession() } }
         Divider()
         Button("Show Library") { NSApp.activate(); openWindow(id: "library") }
@@ -183,10 +197,15 @@ private struct ControllerSettings: View {
             Picker("Read controllers with", selection: $controllers.backend) {
                 ForEach(ControllerBackend.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            ForEach(controllers.pads) { pad in
-                LabeledContent(pad.name) {
+            ForEach(controllers.connected) { pad in
+                LabeledContent {
                     Text(pad.summary).foregroundStyle(pad.problem == nil ? .secondary : Color.orange)
                         .multilineTextAlignment(.trailing)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(pad.name)
+                        if let b = pad.battery { BatteryLabel(battery: b).font(.caption) }
+                    }
                 }
             }
         } header: {

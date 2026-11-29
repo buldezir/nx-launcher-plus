@@ -218,6 +218,8 @@ final class DSUInputSink: InputSink, @unchecked Sendable {
             lock.withLock { kinds[info.index] = info.kind }
         case .key, .text, .mouseMove, .mouseAbsolute, .mouseButton, .scroll, .touch:
             keyboardMouse?.handle(input)
+        case .battery:
+            break
         }
     }
 

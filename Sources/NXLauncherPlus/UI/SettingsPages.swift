@@ -193,8 +193,7 @@ final class AppSettingsPage: BigSettingsPage {
         let c = model.controllers
         var r = [BigSettingsModel.choice("controllerBackend", section: section, title: "Read controllers with", detail: c.backendNote,
                                          options: ControllerBackend.allCases.map { ($0, $0.title) }, current: c.backend) { c.backend = $0 }]
-        r += c.pads.map { BigRow(id: "pad.\($0.id)", section: section, title: $0.name, value: $0.problem == nil ? "Connected" : "No input",
-                                 detail: $0.summary) }
+        r += c.connected.map { BigRow(id: "pad.\($0.id)", section: section, title: $0.name, value: $0.statusValue, detail: $0.summary) }
         return r
     }
 

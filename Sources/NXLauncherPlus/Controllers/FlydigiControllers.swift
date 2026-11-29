@@ -163,6 +163,7 @@ private final class FlydigiDevice {
     private let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 64)
     private var newArchitecture = false
     private var allowed: Bool?
+    private var model: Int?
     private var lastInput = Date.distantPast
     private var opened = Date()
     private var nextHeartbeat = Date.distantPast
@@ -263,10 +264,15 @@ private final class FlydigiDevice {
         case Flydigi.cmdArch:
             newArchitecture = d[3] == 1 && d[4] == 0
         case Flydigi.cmdInfo:
-            if let model = Flydigi.modelName(Int(d[5])), pad.name != "Flydigi \(model)" {
-                pad.name = "Flydigi \(model)"
-                hub.connect(pad)
+            // asked for with every heartbeat (30 s): the model, and the battery
+            model = Int(d[5])
+            var p = pad
+            if let name = Flydigi.modelName(Int(d[5])) { p.name = "Flydigi \(name)" }
+            p.battery = ControllerBattery.flydigi(d[11], model: model)
+            if p.battery != pad.battery {
+                log.info("Flydigi: \(p.name, privacy: .public) battery \(p.battery?.text ?? "unknown", privacy: .public)")
             }
+            if p != pad { pad = p; hub.connect(pad) }
         case Flydigi.cmdStatus:
             let now = d[9] == 1
             if now != allowed {

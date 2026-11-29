@@ -12,6 +12,8 @@ final class SDLControllers {
     private var timer: DispatchSourceTimer?
     private var interval: DispatchTimeInterval?
     private var open: [SDL_JoystickID: Pad] = [:]
+    private var pads: [SDL_JoystickID: LocalPad] = [:]
+    private var nextBattery = Date.distantPast
 
     private struct Pad {
         let pad: OpaquePointer
@@ -49,6 +51,10 @@ final class SDLControllers {
             }
         }
         for p in open.values { read(p) }
+        if Date() >= nextBattery {   // SDL keeps it current; it changes slowly
+            nextBattery = Date().addingTimeInterval(10)
+            for which in open.keys { readBattery(which) }
+        }
         schedule(open.isEmpty ? .milliseconds(100) : .milliseconds(8))
     }
 
@@ -74,12 +80,15 @@ final class SDLControllers {
         }
         let p = Pad(pad: pad, id: 0x5D1_0000_0000 | UInt64(which), motion: motion)
         open[which] = p
-        hub.connect(LocalPad(id: p.id, name: name, kind: Self.kind(SDL_GetGamepadType(pad)), motion: motion, systemVisible: visible))
-        log.info("SDL: \(name, privacy: .public) connected\(visible ? " (GameController reads it too)" : "", privacy: .public)")
+        pads[which] = LocalPad(id: p.id, name: name, kind: Self.kind(SDL_GetGamepadType(pad)), motion: motion, systemVisible: visible,
+                               battery: Self.battery(pad))
+        hub.connect(pads[which]!)
+        log.info("SDL: \(name, privacy: .public) connected\(visible ? " (GameController reads it too)" : "", privacy: .public), battery \(self.pads[which]?.battery?.text ?? "unknown", privacy: .public)")
         read(p)
     }
 
     private func remove(_ which: SDL_JoystickID) {
+        pads[which] = nil
         guard let p = open.removeValue(forKey: which) else { return }
         SDL_CloseGamepad(p.pad)
         hub.disconnect(p.id)
@@ -113,6 +122,28 @@ final class SDLControllers {
         guard SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, &accel, 3), SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, &gyro, 3) else { return }
         // SDL: m/s² and rad/s in its frame, the one Moonlight uses (which takes degrees per second)
         hub.motion(p.id, accel: SIMD3(accel[0], accel[1], accel[2]), gyro: SIMD3(gyro[0], gyro[1], gyro[2]) * (180 / .pi))
+    }
+
+    private func readBattery(_ which: SDL_JoystickID) {
+        guard let p = open[which], var pad = pads[which] else { return }
+        let b = Self.battery(p.pad)
+        guard b != pad.battery else { return }
+        log.info("SDL: \(pad.name, privacy: .public) battery \(b?.text ?? "unknown", privacy: .public)")
+        pad.battery = b
+        pads[which] = pad
+        hub.connect(pad)
+    }
+
+    private static func battery(_ pad: OpaquePointer) -> ControllerBattery? {
+        var percent: Int32 = -1
+        let state = SDL_GetGamepadPowerInfo(pad, &percent)
+        let p = percent >= 0 ? Int(percent) : nil
+        switch state {
+        case SDL_POWERSTATE_ON_BATTERY: return ControllerBattery(percent: p, state: .discharging)
+        case SDL_POWERSTATE_CHARGING: return ControllerBattery(percent: p, state: .charging)
+        case SDL_POWERSTATE_CHARGED: return ControllerBattery(percent: 100, state: .full)
+        default: return nil   // no battery (wired), unknown
+        }
     }
 
     private static func kind(_ t: SDL_GamepadType) -> ControllerInfo.Kind {

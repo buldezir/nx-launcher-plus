@@ -51,6 +51,9 @@ enum InputParser {
         case 0x5500_0006:   // controller motion: u8 controller, u8 sensor, 2 zero bytes, x y z little-endian floats
             guard need(24), let sensor = MotionSensor(rawValue: byte(9)) else { return nil }
             return .motion(index: Int(byte(8)), sensor: sensor, x: d.leFloat(12), y: d.leFloat(16), z: d.leFloat(20))
+        case 0x5500_0007:   // controller battery: u8 controller, u8 state (LI_BATTERY_STATE_*), u8 percent (0xFF unknown)
+            guard need(11) else { return nil }
+            return .battery(index: Int(byte(8)), ControllerBattery.moonlight(state: byte(9), percent: byte(10)))
         case 0x5500_0002, 0x5500_0003:   // touch, pen (treated as a finger)
             guard need(24) else { return nil }
             let phase: TouchPhase

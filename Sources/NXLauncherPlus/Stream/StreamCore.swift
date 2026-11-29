@@ -208,8 +208,13 @@ final class StreamCore: @unchecked Sendable {
         let changed = lock.withLock { () -> [ControllerInfo]? in
             let before = controllers
             switch input {
-            case .gamepadArrival(let info):
+            case .gamepadArrival(var info):
+                info.battery = controllers[info.index]?.battery
                 controllers[info.index] = info
+            case .battery(let index, let battery):
+                guard index >= 0, index < 16 else { return nil }
+                if controllers[index] == nil { controllers[index] = .unannounced(index) }
+                controllers[index]?.battery = battery
             case .gamepad(let s):
                 if controllers[s.index] == nil, s.activeMask & (1 << s.index) != 0 { controllers[s.index] = .unannounced(s.index) }
                 for i in controllers.keys where s.activeMask & (1 << i) == 0 { controllers[i] = nil }

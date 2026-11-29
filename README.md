@@ -25,7 +25,11 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      and gyro, with the face-button setting from Streaming. With SDL, pads macOS reads too (Xbox, DualSense, …) only
      drive the launcher, since games read them themselves. A Flydigi controller sends its input only with "Allow
      third-party apps to take over mappings" on in Flydigi Space Station; Settings says so when it is off. While NX
-     Launcher+ holds a Flydigi controller its XInput side is quiet; quitting the app lets it go. **Settings** (X) opens the game's own launch
+     Launcher+ holds a Flydigi controller its XInput side is quiet; quitting the app lets it go.
+   - **Controller batteries**: a controller that reports its battery (GameController's battery, Flydigi's info reply,
+     SDL's power info, or a streaming client's battery event) shows it next to "Controller" in the launcher's bottom
+     bar (orange at 20% or less), in Settings → Controllers, and for a streaming client's controllers in the stream
+     panel and the menu bar menu. **Settings** (X) opens the game's own launch
    options from its `dm/launcher.json` as a full-screen list made for a controller: ↑↓ pick, ←→ change, A cycles,
    Y returns a setting to the default, B closes. They are stored where `nxnative` reads them (`org.nxnative.<titleid>`
    defaults).

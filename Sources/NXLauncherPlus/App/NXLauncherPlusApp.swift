@@ -17,6 +17,7 @@ struct NXLauncherPlusApp: App {
                 .environment(model.history)
                 .environment(model.gamepad)
                 .environment(model.exits)
+                .environment(model.controllers)
         }
         .defaultSize(width: 1280, height: 760)
         .windowStyle(.hiddenTitleBar)

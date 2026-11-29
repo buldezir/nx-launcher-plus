@@ -640,12 +640,19 @@ struct HintBar: View {
     var inset: CGFloat = 64
     var onTap: ((GamepadNavigator.Action) -> Void)?
     @Environment(GamepadNavigator.self) private var gamepad
+    @Environment(LocalControllers.self) private var controllers
+    @Environment(StreamServer.self) private var server
     @State private var hovered: GamepadNavigator.Action?
 
     var body: some View {
         HStack(spacing: 26 * scale) {
             if gamepad.style != .none {
                 Label("Controller", systemImage: "gamecontroller.fill").foregroundStyle(.white.opacity(0.5))
+                ForEach(Array(batteries.enumerated()), id: \.offset) { _, entry in
+                    Label(entry.battery.shortText, systemImage: entry.battery.symbol)
+                        .foregroundStyle(entry.battery.isLow ? Color.orange : .white.opacity(0.5))
+                        .help("\(entry.name): battery \(entry.battery.text)")
+                }
             }
             Spacer()
             ForEach(hints, id: \.self) { h in
@@ -674,5 +681,14 @@ struct HintBar: View {
         .padding(.horizontal, inset * scale)
         .padding(.vertical, 16 * scale)
         .background(.black.opacity(0.35))
+    }
+
+    /// The batteries of the controllers driving the launcher: a streaming client's while it streams the launcher, else
+    /// the Mac's own.
+    private var batteries: [(name: String, battery: ControllerBattery)] {
+        if gamepad.remoteKind != nil {
+            return server.controllers.compactMap { c in c.battery.map { ("Player \(c.index + 1)", $0) } }
+        }
+        return controllers.connected.compactMap { p in p.battery.map { (p.name, $0) } }
     }
 }

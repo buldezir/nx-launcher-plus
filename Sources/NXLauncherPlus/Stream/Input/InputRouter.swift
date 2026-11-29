@@ -15,6 +15,8 @@ enum RemoteInput: Sendable {
     /// player): accelerometer in m/s² with gravity included, gyro in degrees per second.
     case motion(index: Int, sensor: MotionSensor, x: Float, y: Float, z: Float)
     case touch(id: UInt32, phase: TouchPhase, x: Float, y: Float)   // x, y normalized 0…1, origin top left
+    /// A controller's battery (nil: it has none, or tells nothing).
+    case battery(index: Int, ControllerBattery?)
 }
 
 enum MotionSensor: UInt8, Sendable { case accelerometer = 1, gyro = 2 }
@@ -37,6 +39,7 @@ struct ControllerInfo: Sendable, Equatable, Identifiable {
     var kind: Kind
     var capabilities: Capabilities
     var supportedButtons: UInt32
+    var battery: ControllerBattery? = nil
     var id: Int { index }
 
     /// A pad the client never announced (older clients send only its state).
@@ -192,7 +195,7 @@ final class GameInputSink: InputSink, @unchecked Sendable {
             case .hover: break
             }
             sendTouches()
-        case .scroll, .text:
+        case .scroll, .text, .battery:
             break
         }
     }
