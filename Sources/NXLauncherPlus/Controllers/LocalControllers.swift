@@ -84,10 +84,12 @@ final class LocalControllers {
         }
     }
 
-    func start(navigator: GamepadNavigator, runner: GameRunner, onTrigger: @escaping @MainActor () -> Void) {
+    func start(navigator: GamepadNavigator, runner: GameRunner, onTrigger: @escaping @MainActor () -> Void,
+               onGuide: @escaping @MainActor () -> Void) {
         self.navigator = navigator
         self.runner = runner
         hub.onTrigger = { DispatchQueue.main.async { MainActor.assumeIsolated { onTrigger() } } }
+        hub.onGuide = { DispatchQueue.main.async { MainActor.assumeIsolated { onGuide() } } }
         // menu actions only while the launcher is in front, as for GameController pads
         hub.setLauncher(LauncherInputSink { [weak navigator] action, pressed in
             DispatchQueue.main.async {

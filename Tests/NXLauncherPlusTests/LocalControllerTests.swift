@@ -134,6 +134,22 @@ private final class Recorder: InputSink, @unchecked Sendable {
     #expect(fired.inputs.count == 3)
 }
 
+@Test func hubGuidePressFiresOncePerPress() {
+    let hub = LocalControllerHub()
+    let guide = Recorder()
+    hub.onGuide = { guide.handle(.text("guide")) }
+    hub.setTrigger(.off)   // Guide is reported whatever the trigger
+    hub.connect(LocalPad(id: 1, name: "A", kind: .xbox, motion: false))
+    hub.connect(LocalPad(id: 2, name: "B", kind: .xbox, motion: false))
+    hub.state(1, LocalPadState(buttons: MLButton.special))
+    hub.state(1, LocalPadState(buttons: MLButton.special | MLButton.a))
+    hub.state(2, LocalPadState(buttons: MLButton.special))   // still held on the first: same press
+    #expect(guide.inputs.count == 1)
+    hub.state(1, LocalPadState()); hub.state(2, LocalPadState())
+    hub.state(2, LocalPadState(buttons: MLButton.special))
+    #expect(guide.inputs.count == 2)
+}
+
 @Test func localDSUServerSendsOnlyWithAPad() throws {
     let server = try DSUServer(alwaysConnected: false)
     let client = socket(AF_INET, SOCK_DGRAM, 0)

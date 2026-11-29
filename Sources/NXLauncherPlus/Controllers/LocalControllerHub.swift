@@ -45,11 +45,14 @@ final class LocalControllerHub: @unchecked Sendable {
     private var gameKey: String?
     private var trigger = OverlayTrigger.holdGuide
     private var triggerSince: UInt64?
+    private var guideHeld = false
 
     /// Set before any source starts.
     var onPadsChanged: (@Sendable ([LocalPad]) -> Void)?
     /// The in-game menu's trigger went down (or was held long enough) on one of these pads.
     var onTrigger: (@Sendable () -> Void)?
+    /// Guide went down on one of these pads (whatever the trigger is).
+    var onGuide: (@Sendable () -> Void)?
 
     /// Motion goes to the game at most this often (a Vader 5 Pro reports at ~480 Hz).
     private static let motionInterval: UInt64 = 4_000_000
@@ -157,6 +160,12 @@ final class LocalControllerHub: @unchecked Sendable {
 
     /// Down on any of these pads (held for the trigger's `holdSeconds`): fires `onTrigger` once per press.
     private func checkTrigger() {
+        let guide = lock.withLock { () -> Bool in
+            let held = states.values.contains { $0.buttons & MLButton.special != 0 }
+            defer { guideHeld = held }
+            return held && !guideHeld
+        }
+        if guide { onGuide?() }
         let fire = lock.withLock { () -> (token: UInt64, hold: Double)? in
             let mask = trigger.moonlightMask
             let held = mask != 0 && states.values.contains { $0.buttons & mask == mask }

@@ -52,6 +52,8 @@ final class GamepadNavigator {
     /// background; the game still gets every input).
     @ObservationIgnored var trigger: OverlayTrigger = .holdGuide
     @ObservationIgnored var onTrigger: (() -> Void)?
+    /// Guide / Home went down, in front or not (whatever the trigger is).
+    @ObservationIgnored var onGuide: (() -> Void)?
     @ObservationIgnored private var comboTimer: Timer?
     @ObservationIgnored private var triggerDown = false
 
@@ -155,6 +157,9 @@ final class GamepadNavigator {
         bind(pad.buttonY, .tertiary)
         bind(pad.buttonMenu, .menu)
         if let options = pad.buttonOptions { bind(options, .view) }
+        pad.buttonHome?.pressedChangedHandler = { [weak self] _, _, pressed in
+            MainActor.assumeIsolated { if pressed { self?.onGuide?() } }
+        }
         bind(pad.leftShoulder, .previousPage)
         bind(pad.rightShoulder, .nextPage)
         bindDirection(pad.dpad.left, .left); bindDirection(pad.dpad.right, .right)
@@ -173,6 +178,7 @@ final class GamepadNavigator {
                   pad.dpad.left, pad.dpad.right, pad.dpad.up, pad.dpad.down] + [pad.buttonOptions].compactMap({ $0 }) {
             b.pressedChangedHandler = nil
         }
+        pad.buttonHome?.pressedChangedHandler = nil
         pad.leftThumbstick.valueChangedHandler = nil
         pad.valueChangedHandler = nil
         comboTimer?.invalidate(); comboTimer = nil

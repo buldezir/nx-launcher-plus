@@ -95,6 +95,7 @@ final class AppModel {
         defaults.attach { [library] in library.games }
         library.onChange = { [defaults] _ in defaults.applyAll() }
         gamepad.onTrigger = { [unowned self] in toggleOverlay() }
+        gamepad.onGuide = { [unowned self] in guidePressed() }
         hotKey.onPress = { [unowned self] in exitFrontGame(from: "keyboard") }
         runner.localBridge = { [unowned self] macNative in controllers.launchBridge(macNative: macNative) }
         runner.faceButtons = { [unowned self] in controllers.faceButtons }
@@ -114,6 +115,14 @@ final class AppModel {
         overlay.show(game, host: front)
     }
 
+    /// Guide with no game running brings the library to the front, from wherever the Mac is (the pads are watched in
+    /// the background). While a game runs Guide is the game's, or the in-game menu's trigger.
+    func guidePressed() {
+        guard !library.games.contains(where: { runner.isRunning($0) }), !server.isStreaming else { return }
+        log.info("Guide with no game running: showing the library")
+        showLibrary()
+    }
+
     /// Quits the game in front (the keyboard shortcut) and brings the library back.
     func exitFrontGame(from source: String) {
         guard let front = NSWorkspace.shared.frontmostApplication,
@@ -125,8 +134,18 @@ final class AppModel {
     }
 
     func showLibrary() {
-        NSApp.activate()
+        Self.comeToFront()
         if let w = LibraryWindow.find() { w.makeKeyAndOrderFront(nil) } else { openLibrary?() }
+    }
+
+    /// Brings the app to the front even from the background (a controller button, not a click): macOS's cooperative
+    /// `activate()` only works while another app yields, so ask through the app's own Accessibility element, which
+    /// any app may set on itself.
+    static func comeToFront() {
+        NSApp.activate()
+        guard !NSApp.isActive else { return }
+        let r = AXUIElementSetAttributeValue(AXUIElementCreateApplication(getpid()), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        if r != .success { log.info("coming to the front failed (AX \(r.rawValue))") }
     }
 
     /// Keeps the controller combo current and holds the keyboard shortcut only while a game runs.
@@ -150,7 +169,8 @@ final class AppModel {
         askForAccessibility()
         defaults.applyAll()
         cloudDownloader.start()
-        controllers.start(navigator: gamepad, runner: runner) { [unowned self] in toggleOverlay() }
+        controllers.start(navigator: gamepad, runner: runner,
+                          onTrigger: { [unowned self] in toggleOverlay() }, onGuide: { [unowned self] in guidePressed() })
         if server.enabled { server.start() }
     }
 

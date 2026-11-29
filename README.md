@@ -15,13 +15,14 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      or hold Guide, Back + Start, L + R + Back + Start, or off) to open a menu over the game, full-screen games
      included: **Resume**, **Screenshot** (the game's window as a PNG in Pictures → NX Launcher+; needs Screen
      Recording, asked for on the first one), **Swap A/B and X/Y**, **Library** (the game keeps running) and **Quit
-     game** (press A twice). It also lists the controllers with their batteries. While it is open NX Launcher+ is the
-     active app, so the game, which reads its controllers only while in front, leaves the menu's presses alone; B,
-     the trigger again or a click outside go back to the game. Controllers are watched in the background (the game
+     game** (press A twice). It also lists the controllers with their batteries. It floats over the game, which stays in
+     front: controllers read through SDL or Flydigi's protocol go to the menu only, but the game may still see presses
+     from one macOS reads itself. B or the trigger again go back to the game. Controllers are watched in the background (the game
      still gets every input). A tap of Guide may also reach the game (nxnative's Home prompt) or macOS (System
      Settings → Game Controllers), so holding it is the default. **⌥⎋** (or ⇧⌘⎋, ⌃⌥Q, off) quits the game in front
      at once: a system hot key held only while a game runs, so it needs no extra permission. From a streaming client,
      whose player cannot see the menu, the trigger brings the launcher back (or quits a game streamed by itself).
+   - **Guide with no game running** brings the library to the front, from any app (also when its window was closed).
    - **Controllers macOS does not support.** Settings → Controllers → *Read controllers with*: **macOS** (the
      GameController framework only), **macOS + Flydigi** (the default: Flydigi controllers such as the Vader 5 Pro and
      Apex 6 too, read through Flydigi's own vendor HID protocol, with gyro and back paddles), or **SDL** (SDL3 reads
