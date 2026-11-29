@@ -38,6 +38,10 @@ EOF
   /usr/bin/openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -out "$TMP/id.p12" -passout pass:"$PW" -name "$NAME"
   security import "$TMP/id.p12" -k "$KC" -P "$PW" -T /usr/bin/codesign
   security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PW" "$KC" >/dev/null
-  echo "created signing identity \"$NAME\""
+  echo "created signing identity \"$NAME\"" >&2
+  # a new certificate is a new app to macOS: grants made to builds signed before still show as allowed, but do not apply
+  echo "warning: a new signing certificate: macOS permissions given to earlier builds no longer apply. Reset them with" >&2
+  echo "  tccutil reset Accessibility app.nxlauncherplus; tccutil reset ScreenCapture app.nxlauncherplus" >&2
+  echo "and allow them again for this build (and replace any older copy, e.g. in /Applications)." >&2
 fi
 echo "$KC"

@@ -168,6 +168,7 @@ final class GameRunner {
         }
         let background = stream != nil
         if background { env["TOTK_ASSUME_FOCUS"] = "1" }
+        let fullScreen = env.removeValue(forKey: MacNativeGame.fullScreenEnv) == "1" && !background
         // automated tests only: a profile copy and no cloud sync, and the user's saves left alone
         let test = Self.testGameEnvironment
         env.merge(test) { _, new in new }
@@ -179,7 +180,7 @@ final class GameRunner {
         let session = Session(game: game, process: nil, remoteSocket: nil, screen: stream?.screen, dsu: dsu, streamed: stream != nil)
         sessions[game.id] = session
         history.started(game)
-        watchStart(game, background: background)
+        watchStart(game, background: background, fullScreen: fullScreen)
         log.info("starting \(game.name, privacy: .public) (\(game.id, privacy: .public)) with \(env.keys.sorted().joined(separator: " "), privacy: .public)")
         Task { @MainActor in
             if let mng = game.mng { await Task.detached { mng.declineShaderContributionIfUnasked() }.value }
@@ -236,14 +237,17 @@ final class GameRunner {
     /// Follows a start until the game's window shows (then brings the game to the front) or nxnative gives up. The first
     /// start of a new build can take a while: macOS verifies the app before it runs. A game started in the `background`
     /// stays there: if it put itself in front (dmhost does), the app that was in front gets it back.
-    private func watchStart(_ game: Game, background: Bool = false) {
+    private func watchStart(_ game: Game, background: Bool = false, fullScreen: Bool = false) {
         starting[game.id] = Date()
         let front = background ? NSWorkspace.shared.frontmostApplication : nil
         Task { @MainActor in
             defer { starting[game.id] = nil; if starting.isEmpty { verifying = false } }
             while sessions[game.id] != nil {
                 if let host = hostApp(for: game), Self.hasWindow(pid: host.processIdentifier) {
-                    if !background { host.activate() }
+                    if !background {
+                        host.activate()
+                        if fullScreen { Task { await enterFullScreen(game, pid: host.processIdentifier) } }
+                    }
                     else if let front, front != host { Task { await keepBehind(game, host: host, front: front) } }
                     return
                 }
@@ -251,6 +255,15 @@ final class GameRunner {
                 if v != verifying { verifying = v }
                 try? await Task.sleep(for: .milliseconds(300))
             }
+        }
+    }
+
+    /// A MacNativeGames game's Display mode: it opens in a window whatever it is told.
+    private func enterFullScreen(_ game: Game, pid: pid_t) async {
+        if await GameWindowPlacement.enterFullScreen(pid: pid) {
+            log.info("\(game.name, privacy: .public) in full screen")
+        } else {
+            log.error("\(game.name, privacy: .public) stays in a window: \(AXIsProcessTrusted() ? "full screen was not taken" : "Accessibility is not allowed", privacy: .public)")
         }
     }
 

@@ -61,6 +61,23 @@ enum GameWindowPlacement {
         AXUIElementPerformAction(w, kAXRaiseAction as CFString)
     }
 
+    /// Puts the game's window in full screen, for MacNativeGames builds, which always open in a window. Only for a
+    /// game in front: full screen asked for on a window that never had the keyboard once left the game in a Space
+    /// macOS never showed (see above). Tries for a few seconds, while the window settles; false without Accessibility.
+    static func enterFullScreen(pid: pid_t) async -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let attribute = "AXFullScreen" as CFString
+        for _ in 0..<12 {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let w = standardWindow(pid) {
+                var value: CFTypeRef?
+                if AXUIElementCopyAttributeValue(w, attribute, &value) == .success, (value as? Bool) == true { return true }
+                AXUIElementSetAttributeValue(w, attribute, kCFBooleanTrue)
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return false
+    }
+
     /// Whether the game's window is on `display`.
     static func isOn(_ display: CGDirectDisplayID, pid: pid_t) -> Bool {
         guard let f = windowFrame(pid) else { return false }

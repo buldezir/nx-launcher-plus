@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 
 @main
@@ -133,12 +134,23 @@ final class AppModel {
     }
 
     func start() {
+        askForAccessibility()
         defaults.applyAll()
         cloudDownloader.start()
         controllers.start(navigator: gamepad, runner: runner) { [unowned self] in
             exitFrontGame(from: "controller")
         }
         if server.enabled { server.start() }
+    }
+
+    /// Accessibility puts MacNativeGames games in full screen, places streamed games on their display and drives the
+    /// desktop stream: macOS asks for it at every start until it is allowed (System Settings › Privacy & Security ›
+    /// Accessibility). Not in automated tests (NXL_TEST_PIN), where nobody answers.
+    private func askForAccessibility() {
+        guard ProcessInfo.processInfo.environment["NXL_TEST_PIN"] == nil, !AXIsProcessTrusted() else { return }
+        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        log.info("Accessibility not allowed: asked for it")
     }
 
     /// Set by the library view: opens the library window again after it was closed.

@@ -72,6 +72,8 @@ struct MacNativeGame: Hashable, Sendable {
     // MARK: Environment
 
     static let languageEnv = "TOTK_LANG"
+    /// Not the game's: GameRunner takes it out of the environment and puts the window in full screen itself.
+    static let fullScreenEnv = "NXL_FULLSCREEN"
     static let cloudFolderEnv = "TOTK_CLOUD_SAVE_FOLDER"   // the sync folder; the game uses <folder>/<cloudName>
     static let cloudDirEnv = "TOTK_CLOUD_SAVE_DIR"         // "0": no sync this start
     /// Where the game's own Save Sync menu keeps the folder (runtime.h RUNTIME_SAVE_SYNC_DEFAULTS), for every game.
@@ -90,6 +92,12 @@ struct MacNativeGame: Hashable, Sendable {
                         section: "Game", label: "Game language",
                         note: "The game follows the Mac's language unless one is chosen here.",
                         defaultValue: Self.systemLanguage, basic: true, needs: nil, storage: .launch(Self.languageEnv)),
+            // nxnative's Display mode (shared through Settings › Defaults); the build has no setting of its own, so
+            // NX Launcher+ puts its window in full screen once it shows (GameRunner, through Accessibility)
+            GameSetting(env: "DM_FULLSCREEN", kind: .choice([("0", "Window"), ("1", "Fullscreen")]),
+                        section: "Display", label: "Display mode",
+                        note: "Full screen needs Accessibility for NX Launcher+. Not for a game started from a stream.",
+                        defaultValue: "0", basic: true, needs: nil, storage: .launch(Self.fullScreenEnv)),
         ]
         if executable == "TOTK" || executable == "BotW" {
             list.append(GameSetting(env: "graphics-output.txt", kind: .choice([

@@ -25,7 +25,9 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      and gyro, with the face-button setting below. With SDL, pads macOS reads too (Xbox, DualSense, …) only
      drive the launcher, since games read them themselves. A Flydigi controller sends its input only with "Allow
      third-party apps to take over mappings" on in Flydigi Space Station; Settings says so when it is off. While NX
-     Launcher+ holds a Flydigi controller its XInput side is quiet; quitting the app lets it go.
+     Launcher+ holds a Flydigi controller its XInput side is quiet; quitting the app lets it go. Rumble does not reach these
+     controllers yet: games get no way to send it back (DSU has none in MacNativeGames, "DSU rumble extensions are not
+     implemented", and its rumble profiles cannot write Flydigi's command bytes; NXRemote carries input only).
    - **Swap A/B and X/Y in games** (Settings → Controllers, off by default): Switch games expect Nintendo's layout, so
      by default an Xbox or PlayStation controller plays by position (the bottom button is Switch B, the right one
      Switch A). Turned on, every such controller presses the Switch button its label names, on every path into a game:
@@ -68,6 +70,10 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      - **Language**: the build has no language choice of its own (it follows the Mac's). Its Settings sheet has *Game
        language* (Mac's language or a Switch language), passed as `TOTK_LANG`; without a choice of its own it follows
        Settings → Defaults → Game language, as nxnative games do.
+     - **Display mode**: the build always opens in a window and has no setting for it. Its Settings sheet has *Display
+       mode* (Window / Fullscreen); without a choice of its own it follows Settings → Defaults → Display mode, as
+       nxnative games do. For full screen NX Launcher+ puts the game's window in full screen through Accessibility once
+       it is in front (so it needs Accessibility allowed; a game started from a stream stays a plain window).
      - **Settings**: the build keeps its settings in one-word files under
        `~/Library/Application Support/MacNativeGames/<TOTK|BotW|…>/` that its own settings panel (key 1, or L3 + R3)
        writes. The Settings sheet edits the main ones there (resolution, frame lock or MetalFX interpolation, overlay,
@@ -100,11 +106,14 @@ that macOS version or later. The app icon is an Icon
 Composer document, `Resources/AppIcon.icon`; `actool` compiles it into the bundle (Liquid Glass `Assets.car` plus
 `AppIcon.icns`). Edit it in Xcode's Icon Composer.
 
+At start, until it is allowed, NX Launcher+ asks for **Accessibility** (System Settings → Privacy & Security →
+Accessibility): it puts MacNativeGames games in full screen, places streamed games on their display and drives the
+desktop stream.
+
 The first time streaming starts, macOS asks for:
 
 - **Screen & System Audio Recording**: needed to capture the game's picture and sound.
 - **Local Network**: needed so devices on your network can reach the host.
-- **Accessibility**: optional. It is only needed for keyboard and mouse input when you stream the Desktop.
 
 `build-app.sh` signs with a local self-signed identity that `scripts/setup-signing.sh` creates once. It lives in its
 own keychain, `~/Library/Keychains/nxlauncherplus-signing.keychain-db`, with a generated password. Because every build

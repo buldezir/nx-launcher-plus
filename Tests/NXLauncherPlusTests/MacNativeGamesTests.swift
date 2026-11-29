@@ -223,7 +223,9 @@ func savedHashMatchesTheGames() throws {
     let saved = defaults.value("DM_LANG")
     let store = GameSettingsStore(game: game)
     let lang = try #require(GameSetting.load(for: game).first { $0.env == "DM_LANG" })
-    defer { defaults.set(saved, for: "DM_LANG"); store.clear(lang) }
+    let savedMode = defaults.value("DM_FULLSCREEN")
+    defer { defaults.set(saved, for: "DM_LANG"); defaults.set(savedMode, for: "DM_FULLSCREEN"); store.clear(lang) }
+    defaults.set(nil, for: "DM_FULLSCREEN")
 
     defaults.set(nil, for: "DM_LANG")
     #expect(defaults.launchEnvironment(for: game).isEmpty)                    // the Mac's language
@@ -235,6 +237,26 @@ func savedHashMatchesTheGames() throws {
     #expect(defaults.launchEnvironment(for: game).isEmpty)                    // its own "Mac's language" too
     #expect(GameDefaults.catalog([game]).contains { $0.env == "DM_LANG" })
     #expect(!GameDefaults.catalog([game]).contains { $0.env == "rumble.txt" })   // its settings files stay its own
+}
+
+/// The build always opens in a window: nxnative's shared Display mode reaches the launcher (not the game), which puts
+/// the window in full screen.
+@MainActor @Test func displayModeFollowsTheSharedDefault() throws {
+    let game = try makeMacNativeGame()
+    let defaults = GameDefaults()
+    let saved = (defaults.value("DM_FULLSCREEN"), defaults.value("DM_LANG"))
+    let store = GameSettingsStore(game: game)
+    let mode = try #require(GameSetting.load(for: game).first { $0.env == "DM_FULLSCREEN" })
+    defer { defaults.set(saved.0, for: "DM_FULLSCREEN"); defaults.set(saved.1, for: "DM_LANG"); store.clear(mode) }
+    defaults.set(nil, for: "DM_LANG")
+
+    defaults.set(nil, for: "DM_FULLSCREEN")
+    #expect(defaults.launchEnvironment(for: game).isEmpty)                                   // a window
+    defaults.set("1", for: "DM_FULLSCREEN")
+    #expect(defaults.launchEnvironment(for: game) == [MacNativeGame.fullScreenEnv: "1"])     // the shared full screen
+    store.set("0", for: mode, inherited: defaults.inherited(mode))
+    #expect(defaults.launchEnvironment(for: game).isEmpty)                                   // its own window wins
+    #expect(GameDefaults.catalog([game]).contains { $0.env == "DM_FULLSCREEN" })
 }
 
 @Test func settingsFilesAreTheGames() throws {
