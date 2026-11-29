@@ -43,6 +43,8 @@ final class GameRunner {
         var dsu: String? = nil
         /// The client's picture height: a MacNativeGames game starts at the built canvas closest to it.
         var clientHeight: Int? = nil
+        /// The client's picture width: with the height, the shape an "Auto" aspect ratio takes.
+        var clientWidth: Int? = nil
     }
 
     private(set) var sessions: [String: Session] = [:]
@@ -176,6 +178,24 @@ final class GameRunner {
         let background = stream != nil
         if background { env["TOTK_ASSUME_FOCUS"] = "1" }
         let fullScreen = env.removeValue(forKey: MacNativeGame.fullScreenEnv) == "1" && !background
+        let aspect = env.removeValue(forKey: MacNativeGame.aspectEnv) ?? MacNativeGame.autoAspect
+        if game.mng?.hasAspectSetting == true {
+            switch aspect {
+            case MacNativeGame.gameAspect: break   // the game's panel's
+            case MacNativeGame.autoAspect:
+                // the client's picture; on the Mac the display it opens on (the library's, else the main one)
+                let shape = if let stream, let w = stream.clientWidth, let h = stream.clientHeight {
+                    MacNativeGame.aspect(width: Double(w), height: Double(h))
+                } else {
+                    (NSScreen.screens.first { $0.displayID == display } ?? NSScreen.screens.first).flatMap(MacNativeGame.aspect(of:))
+                }
+                if let shape {
+                    env["TOTK_ASPECT"] = shape
+                    log.info("\(game.name, privacy: .public): aspect ratio \(shape, privacy: .public), closest to its display")
+                }
+            default: env["TOTK_ASPECT"] = aspect
+            }
+        }
         // automated tests only: a profile copy and no cloud sync, and the user's saves left alone
         let test = Self.testGameEnvironment
         env.merge(test) { _, new in new }

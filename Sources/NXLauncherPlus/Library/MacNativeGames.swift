@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 
@@ -74,6 +75,11 @@ struct MacNativeGame: Hashable, Sendable {
     static let languageEnv = "TOTK_LANG"
     /// Not the game's: GameRunner takes it out of the environment and puts the window in full screen itself.
     static let fullScreenEnv = "NXL_FULLSCREEN"
+    /// Not the game's: GameRunner takes it out and passes `TOTK_ASPECT` (the display's shape, a fixed ratio, or none).
+    static let aspectEnv = "NXL_ASPECT"
+    static let autoAspect = "auto", gameAspect = "game"
+    /// Builds that take `TOTK_ASPECT` (Tears of the Kingdom's camera patch).
+    var hasAspectSetting: Bool { totkRuntime && (executable == "TOTK" || titleID == Self.knownTitleIDs["TOTK"]) }
     static let cloudFolderEnv = "TOTK_CLOUD_SAVE_FOLDER"   // the sync folder; the game uses <folder>/<cloudName>
     static let cloudDirEnv = "TOTK_CLOUD_SAVE_DIR"         // "0": no sync this start
     /// Where the game's own Save Sync menu keeps the folder (runtime.h RUNTIME_SAVE_SYNC_DEFAULTS), for every game.
@@ -107,6 +113,16 @@ struct MacNativeGame: Hashable, Sendable {
             ]), section: "Display", label: "Resolution",
                note: "A resolution this build does not have keeps 1080p.", defaultValue: "0", basic: true, needs: nil,
                storage: file("graphics-output.txt")))
+        }
+        if hasAspectSetting {
+            // the build reads TOTK_ASPECT at start; its panel offers these four. "Auto" is NX Launcher+'s: the one
+            // closest to the display the game opens on (GameRunner), so moving to a TV of another shape follows it
+            list.append(GameSetting(env: "TOTK_ASPECT", kind: .choice([
+                (Self.autoAspect, "Auto (closest to the display)"), ("16:9", "16:9"), ("16:10", "16:10"), ("21:9", "21:9"),
+                ("32:9", "32:9"), (Self.gameAspect, "The game's own choice"),
+            ]), section: "Display", label: "Aspect ratio",
+               note: "Auto picks the one closest to the display the game starts on (a streaming client's picture when streamed). The game's own choice is the one its settings panel saved.",
+               defaultValue: Self.autoAspect, basic: true, needs: nil, storage: .launch(Self.aspectEnv)))
         }
         list += [
             GameSetting(env: "graphics-frame.txt", kind: .choice([
@@ -590,6 +606,27 @@ extension MacNativeGame {
             log.error("\(executable, privacy: .public): cannot answer the shader question: \(error.localizedDescription, privacy: .public)")
             return false
         }
+    }
+}
+
+// MARK: - aspect ratio
+
+extension MacNativeGame {
+    /// The ratios the game's settings panel offers.
+    static let aspectChoices: [(name: String, ratio: Double)] = [("16:10", 1.6), ("16:9", 16.0 / 9), ("21:9", 21.0 / 9), ("32:9", 32.0 / 9)]
+
+    /// `TOTK_ASPECT` for a picture `width`×`height`: the panel's ratio closest to it (by how much one would stretch to
+    /// the other), so an odd display (a MacBook below its notch, 1.59; a 3840×1620 monitor, 2.37) gets a familiar one.
+    static func aspect(width: Double, height: Double) -> String? {
+        guard width > 0, height > 0 else { return nil }
+        let r = width / height
+        return aspectChoices.min { abs(Foundation.log($0.ratio / r)) < abs(Foundation.log($1.ratio / r)) }?.name
+    }
+
+    /// The shape a game in full screen gets on `screen`: the whole display, less a notch (macOS keeps full-screen
+    /// apps below it).
+    @MainActor static func aspect(of screen: NSScreen) -> String? {
+        aspect(width: screen.frame.width, height: screen.frame.height - screen.safeAreaInsets.top)
     }
 }
 

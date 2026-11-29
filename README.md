@@ -27,6 +27,9 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      the controller) moves the library to the next display, in full screen if it was. Games started from the library
      open on its display: nxnative is told where (`DM_SCREEN`), a MacNativeGames window is moved there before it goes
      full screen (Accessibility). A game already running stays where it is.
+     Tears of the Kingdom's **Aspect ratio** (Settings… → Display) is *Auto* by default: of the four its panel offers
+     (16:9, 16:10, 21:9, 32:9), the one closest to that display's shape (or the streaming client's picture), passed
+     as `TOTK_ASPECT` at start. A fixed ratio, or the game's own choice, can be picked instead.
    - **Controllers macOS does not support.** Settings → Controllers → *Read controllers with*: **macOS** (the
      GameController framework only), **macOS + Flydigi** (the default: Flydigi controllers such as the Vader 5 Pro and
      Apex 6 too, read through Flydigi's own vendor HID protocol, with gyro and back paddles), or **SDL** (SDL3 reads

@@ -449,7 +449,7 @@ final class StreamServer {
         if session == nil && runner.hostApp(for: game) == nil {
             let screen = await streamDisplay(for: game)
             session = try runner.launch(game, stream: .init(fullscreen: fullscreen, screen: screen, dsu: mng ? dsuEndpoint() : nil,
-                                                            clientHeight: clientMode.height))
+                                                            clientHeight: clientMode.height, clientWidth: clientMode.width))
         } else if session?.screen != nil {
             _ = await streamDisplay(for: game)   // the client's size may differ from the last stream's
         }

@@ -407,3 +407,30 @@ func realCloudFolderDryRun() throws {
                                                                   "CFBundleExecutable": "TOTK", "MNGWorkFolder": try temp("empty").path]))
     #expect(bare.streamCanvas(forClientHeight: 1440) == nil)
 }
+
+/// Tears of the Kingdom's aspect ratio: "Auto" (the default) is NX Launcher+'s, so nothing reaches the game's settings;
+/// GameRunner turns it into the display's shape.
+@MainActor @Test func aspectRatioIsAutoByDefault() throws {
+    let game = try makeMacNativeGame(titleID: "0100F2C0115B6000")
+    let defaults = GameDefaults()
+    let store = GameSettingsStore(game: game)
+    let aspect = try #require(GameSetting.load(for: game).first { $0.env == "TOTK_ASPECT" })
+    let saved = (defaults.value("DM_FULLSCREEN"), defaults.value("DM_LANG"), defaults.value("TOTK_ASPECT"))
+    defer {
+        defaults.set(saved.0, for: "DM_FULLSCREEN"); defaults.set(saved.1, for: "DM_LANG"); defaults.set(saved.2, for: "TOTK_ASPECT")
+        store.clear(aspect)
+    }
+    defaults.set(nil, for: "DM_FULLSCREEN"); defaults.set(nil, for: "DM_LANG"); defaults.set(nil, for: "TOTK_ASPECT")
+    #expect(aspect.defaultValue == MacNativeGame.autoAspect)
+    #expect(defaults.launchEnvironment(for: game).isEmpty)
+    store.set("21:9", for: aspect, inherited: defaults.inherited(aspect))
+    #expect(defaults.launchEnvironment(for: game) == [MacNativeGame.aspectEnv: "21:9"])
+    // the closest of the game's four: a 3840×1620 monitor, a MacBook below its notch, a TV, a 5:4 screen, a super-wide
+    #expect(MacNativeGame.aspect(width: 3840, height: 1620) == "21:9")
+    #expect(MacNativeGame.aspect(width: 1512, height: 982 - 32) == "16:10")
+    #expect(MacNativeGame.aspect(width: 3840, height: 2160) == "16:9")
+    #expect(MacNativeGame.aspect(width: 1280, height: 1024) == "16:10")
+    #expect(MacNativeGame.aspect(width: 5120, height: 1440) == "32:9")
+    #expect(MacNativeGame.aspect(width: 3440, height: 1440) == "21:9")
+    #expect(MacNativeGame.aspect(width: 0, height: 100) == nil)
+}
