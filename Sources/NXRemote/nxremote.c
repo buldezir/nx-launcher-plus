@@ -1,10 +1,18 @@
-// NXRemote: loaded into a game's dmhost through DYLD_INSERT_LIBRARIES while the game is streamed.
-// It listens on a Unix datagram socket (path in NXL_REMOTE_SOCK) and feeds the remote client's controllers, their
-// motion and touches straight into the host's input paths (dm_pad_set_player / dm_pad_players / dm_motion_set /
-// dm_touch_set, exported by every nxnative dmhost). Nothing happens in a process that lacks those symbols (nxnative,
-// the launcher itself).
+// NXRemote: loaded into a game's dmhost through DYLD_INSERT_LIBRARIES.
+// - NXL_REMOTE_SOCK: it listens on that Unix datagram socket and feeds controllers the launcher reads (a stream client's,
+//   or the Mac's SDL / Flydigi pads), their motion and touches straight into the host's input paths (dm_pad_set_player /
+//   dm_pad_players / dm_motion_set / dm_touch_set, exported by every nxnative dmhost).
+// - NXL_SWAP_FACE=1: the Mac's own Xbox / PlayStation controllers press the Switch button their labels name. dmhost
+//   maps GameController pads by position (dm_pad_face in nxnative's pad_apple.h: buttonB, on the right, is Switch A),
+//   with no setting to change it, so GCExtendedGamepad's buttonA/B and buttonX/Y getters trade places here for every pad
+//   dmhost reads by position. Switch Pro Controllers and Joy-Cons, which dmhost reads by label, keep theirs.
+// Nothing happens in a process that lacks those symbols (nxnative, the launcher itself).
 #include "nxremote.h"
+#include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +79,55 @@ static void handle(const uint8_t *buf, ssize_t n) {
     }
 }
 
+// MARK: face buttons by label
+
+static IMP g_face[4];   // GCExtendedGamepad's own buttonA, buttonB, buttonX, buttonY
+static SEL g_face_sel[4];
+static int g_swapped;
+
+// As nxnative's dm_pad_labelled: the pads dmhost reads by their labels already.
+static int labelled(id pad) {
+    id controller = ((id (*)(id, SEL))objc_msgSend)(pad, sel_registerName("controller"));
+    if (!controller) return 0;
+    CFStringRef k = (CFStringRef)((id (*)(id, SEL))objc_msgSend)(controller, sel_registerName("productCategory"));
+    if (!k) return 0;
+    return CFStringCompare(k, CFSTR("Switch Pro Controller"), 0) == kCFCompareEqualTo
+        || CFStringFind(k, CFSTR("Joy-Con"), 0).location != kCFNotFound;
+}
+
+static id face(id self, int own, int other) {
+    int i = labelled(self) ? own : other;
+    return ((id (*)(id, SEL))g_face[i])(self, g_face_sel[i]);
+}
+static id face_a(id self, SEL cmd) { (void)cmd; return face(self, 0, 1); }
+static id face_b(id self, SEL cmd) { (void)cmd; return face(self, 1, 0); }
+static id face_x(id self, SEL cmd) { (void)cmd; return face(self, 2, 3); }
+static id face_y(id self, SEL cmd) { (void)cmd; return face(self, 3, 2); }
+
+// Once GameController is loaded (it is by the time dmhost's dependencies are; else when it comes).
+static void swap_face_buttons(void) {
+    if (g_swapped) return;
+    Class c = objc_getClass("GCExtendedGamepad");
+    if (!c) return;
+    const char *names[4] = {"buttonA", "buttonB", "buttonX", "buttonY"};
+    IMP repl[4] = {(IMP)face_a, (IMP)face_b, (IMP)face_x, (IMP)face_y};
+    Method m[4];
+    for (int i = 0; i < 4; i++) {
+        g_face_sel[i] = sel_registerName(names[i]);
+        m[i] = class_getInstanceMethod(c, g_face_sel[i]);
+        if (!m[i]) return;
+        g_face[i] = method_getImplementation(m[i]);
+    }
+    for (int i = 0; i < 4; i++) method_setImplementation(m[i], repl[i]);
+    g_swapped = 1;
+    fprintf(stderr, "[nxremote] Xbox / PlayStation face buttons by label\n");
+}
+
+static void image_added(const struct mach_header *mh, intptr_t slide) {
+    (void)mh; (void)slide;
+    if (!g_swapped) swap_face_buttons();
+}
+
 static void *serve(void *arg) {
     int fd = (int)(intptr_t)arg;
     uint8_t buf[512];
@@ -83,10 +140,16 @@ static void *serve(void *arg) {
 }
 
 __attribute__((constructor)) static void nxremote_init(void) {
+    g_pad_set_player = (pad_set_player_fn)dlsym(RTLD_DEFAULT, "dm_pad_set_player");
+    if (!g_pad_set_player) return;   // not a dmhost (nxnative passes the environment on to the one it starts)
+    unsetenv("DYLD_INSERT_LIBRARIES");
+    const char *swap = getenv("NXL_SWAP_FACE");
+    if (swap && *swap == '1') {
+        swap_face_buttons();
+        if (!g_swapped) _dyld_register_func_for_add_image(image_added);
+    }
     const char *path = getenv("NXL_REMOTE_SOCK");
     if (!path || !*path) return;
-    g_pad_set_player = (pad_set_player_fn)dlsym(RTLD_DEFAULT, "dm_pad_set_player");
-    if (!g_pad_set_player) return;   // not a dmhost
     g_pad_players = (pad_players_fn)dlsym(RTLD_DEFAULT, "dm_pad_players");
     g_touch_set = (touch_set_fn)dlsym(RTLD_DEFAULT, "dm_touch_set");
     g_motion_set = (motion_set_fn)dlsym(RTLD_DEFAULT, "dm_motion_set");
@@ -106,5 +169,4 @@ __attribute__((constructor)) static void nxremote_init(void) {
         pthread_detach(th);
         fprintf(stderr, "[nxremote] remote input on %s\n", path);
     }
-    unsetenv("DYLD_INSERT_LIBRARIES");
 }

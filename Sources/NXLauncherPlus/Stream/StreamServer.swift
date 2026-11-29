@@ -16,7 +16,6 @@ final class StreamConfig {
     var virtualDisplay: Bool { didSet { save() } }
     var offerDesktop: Bool { didSet { save() } }
     var offerLauncher: Bool { didSet { save() } }
-    var faceButtons: FaceButtonLayout { didSet { save() } }
 
     init() {
         let d = UserDefaults.standard
@@ -27,7 +26,6 @@ final class StreamConfig {
         virtualDisplay = d.object(forKey: "stream.virtualDisplay") as? Bool ?? true
         offerDesktop = d.object(forKey: "stream.offerDesktop") as? Bool ?? true
         offerLauncher = d.object(forKey: "stream.offerLauncher") as? Bool ?? true
-        faceButtons = d.string(forKey: "stream.faceButtons").flatMap(FaceButtonLayout.init(rawValue:)) ?? .position
     }
 
     private func save() {
@@ -39,7 +37,6 @@ final class StreamConfig {
         d.set(virtualDisplay, forKey: "stream.virtualDisplay")
         d.set(offerDesktop, forKey: "stream.offerDesktop")
         d.set(offerLauncher, forKey: "stream.offerLauncher")
-        d.set(faceButtons.rawValue, forKey: "stream.faceButtons")
     }
 }
 

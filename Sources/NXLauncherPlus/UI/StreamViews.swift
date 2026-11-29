@@ -197,6 +197,10 @@ private struct ControllerSettings: View {
             Picker("Read controllers with", selection: $controllers.backend) {
                 ForEach(ControllerBackend.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            Toggle(isOn: $controllers.swapFaceButtons) {
+                Text("Swap A/B and X/Y in games")
+                Text(LocalControllers.swapNote).font(.caption)
+            }
             ForEach(controllers.connected) { pad in
                 LabeledContent {
                     Text(pad.summary).foregroundStyle(pad.problem == nil ? .secondary : Color.orange)
@@ -245,17 +249,6 @@ private struct StreamingSettings: View {
                 }
                 Toggle("Start streamed games in fullscreen", isOn: $config.fullscreenGames)
                     .disabled(config.virtualDisplay)
-            }
-            Section {
-                Picker("Xbox / PlayStation face buttons", selection: $config.faceButtons) {
-                    Text("By position (Switch layout)").tag(FaceButtonLayout.position)
-                    Text("By label (A is A)").tag(FaceButtonLayout.label)
-                }
-            } header: {
-                Text("Controllers")
-            } footer: {
-                Text("By position, the bottom button is Switch B and the right one Switch A, as on a Switch. Nintendo controllers always match their labels. Applies from the next stream.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Toggle("Offer the launcher as an app", isOn: $config.offerLauncher)

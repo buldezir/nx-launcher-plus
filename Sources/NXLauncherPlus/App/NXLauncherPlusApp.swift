@@ -86,7 +86,7 @@ final class AppModel {
     private init() {
         cloudDownloader = CloudSaveDownloader(defaults: defaults)
         runner = GameRunner(defaults: defaults, history: history)
-        server = StreamServer(library: library, runner: runner)
+        server = StreamServer(library: library, runner: runner, controllers: controllers)
         server.navigator = gamepad
         server.exitCombos = exits
         defaults.attach { [library] in library.games }
@@ -94,6 +94,7 @@ final class AppModel {
         gamepad.onExitCombo = { [unowned self] in exitFrontGame(from: "controller") }
         hotKey.onPress = { [unowned self] in exitFrontGame(from: "keyboard") }
         runner.localBridge = { [unowned self] macNative in controllers.launchBridge(macNative: macNative) }
+        runner.faceButtons = { [unowned self] in controllers.faceButtons }
         observeExitCombos()
     }
 
@@ -134,7 +135,7 @@ final class AppModel {
     func start() {
         defaults.applyAll()
         cloudDownloader.start()
-        controllers.start(navigator: gamepad, runner: runner, faceButtons: { [server] in server.config.faceButtons }) { [unowned self] in
+        controllers.start(navigator: gamepad, runner: runner) { [unowned self] in
             exitFrontGame(from: "controller")
         }
         if server.enabled { server.start() }

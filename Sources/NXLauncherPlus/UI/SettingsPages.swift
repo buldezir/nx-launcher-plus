@@ -192,7 +192,9 @@ final class AppSettingsPage: BigSettingsPage {
         let section = "Controllers"
         let c = model.controllers
         var r = [BigSettingsModel.choice("controllerBackend", section: section, title: "Read controllers with", detail: c.backendNote,
-                                         options: ControllerBackend.allCases.map { ($0, $0.title) }, current: c.backend) { c.backend = $0 }]
+                                         options: ControllerBackend.allCases.map { ($0, $0.title) }, current: c.backend) { c.backend = $0 },
+                 BigSettingsModel.toggle("swapFaceButtons", section: section, title: "Swap A/B and X/Y in games",
+                                         detail: LocalControllers.swapNote, on: c.swapFaceButtons) { c.swapFaceButtons = $0 }]
         r += c.connected.map { BigRow(id: "pad.\($0.id)", section: section, title: $0.name, value: $0.statusValue, detail: $0.summary) }
         return r
     }
@@ -256,10 +258,6 @@ final class AppSettingsPage: BigSettingsPage {
                                     on: config.virtualDisplay) { config.virtualDisplay = $0 },
             BigSettingsModel.toggle("fullscreenGames", section: section, title: "Streamed games in full screen",
                                     on: config.fullscreenGames) { config.fullscreenGames = $0 },
-            BigSettingsModel.choice("faceButtons", section: section, title: "Xbox / PlayStation face buttons",
-                                    detail: "By position, the bottom button is Switch B, as on a Switch. Nintendo controllers always match their labels.",
-                                    options: [(FaceButtonLayout.position, "By position"), (.label, "By label")],
-                                    current: config.faceButtons) { config.faceButtons = $0 },
             BigSettingsModel.toggle("offerLauncher", section: section, title: "Offer the launcher as an app",
                                     on: config.offerLauncher) { config.offerLauncher = $0 },
             BigSettingsModel.toggle("offerDesktop", section: section, title: "Offer the desktop as an app",

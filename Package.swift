@@ -30,7 +30,8 @@ let package = Package(
         ),
         .target(
             name: "NXRemote",
-            path: "Sources/NXRemote"
+            path: "Sources/NXRemote",
+            linkerSettings: [.linkedLibrary("objc"), .linkedFramework("CoreFoundation")]
         ),
         // Declarations of CoreGraphics' virtual display classes, for the displays streamed games play on
         .target(

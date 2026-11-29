@@ -54,6 +54,8 @@ final class GameRunner {
     /// Set by the app (LocalControllers): the input bridges a game started on the Mac gets, for controllers that
     /// macOS does not show it (SDL, Flydigi). The argument says whether it is a MacNativeGames game.
     @ObservationIgnored var localBridge: ((Bool) -> (nxRemote: Bool, dsu: String?)?)?
+    /// Set by the app: how games get Xbox and PlayStation controllers' face buttons (LocalControllers.swapFaceButtons).
+    @ObservationIgnored var faceButtons: () -> FaceButtonLayout = { .position }
     @ObservationIgnored private let defaults: GameDefaults
     @ObservationIgnored private let history: PlayHistory
 
@@ -123,6 +125,15 @@ final class GameRunner {
             env["NXL_REMOTE_SOCK"] = path
             env["DYLD_INSERT_LIBRARIES"] = dylib.path
         }
+        // the Mac's own Xbox / PlayStation controllers by label: dmhost has no setting for it, NXRemote swaps them
+        if faceButtons() == .label {
+            if let dylib = Self.remoteLibraryURL {
+                env["NXL_SWAP_FACE"] = "1"
+                env["DYLD_INSERT_LIBRARIES"] = dylib.path
+            } else {
+                log.error("libNXRemote.dylib not found: the Mac's controllers keep Switch positions")
+            }
+        }
         p.environment = env
         p.terminationHandler = { [weak self] _ in
             Task { @MainActor in self?.ended(game) }
@@ -143,6 +154,8 @@ final class GameRunner {
     private func launchMacNative(_ game: Game, stream: StreamOptions?) -> Session {
         var env = defaults.launchEnvironment(for: game)
         env.merge(defaults.cloudEnvironment(for: game)) { _, new in new }
+        // its own controllers by label, while its controller type is Auto (the DSU pad gets the layout from its sink)
+        if faceButtons() == .label { env["TOTK_FACE_BUTTONS"] = "label" }
         // a stream's controller, or on the Mac the controllers read through SDL or Flydigi's protocol
         let dsu = stream.map(\.dsu) ?? localBridge?(true)?.dsu
         if let dsu {

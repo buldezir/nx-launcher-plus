@@ -22,10 +22,18 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      with the exit combo, and reaches the game in front when it was started on the Mac: an nxnative game through
      NXRemote (loaded into its `dmhost` at launch), a MacNativeGames game through a DSU server of NX Launcher+'s (it
      sends only while such a controller is connected). They are players 1, 2, … in connection order, buttons, sticks
-     and gyro, with the face-button setting from Streaming. With SDL, pads macOS reads too (Xbox, DualSense, …) only
+     and gyro, with the face-button setting below. With SDL, pads macOS reads too (Xbox, DualSense, …) only
      drive the launcher, since games read them themselves. A Flydigi controller sends its input only with "Allow
      third-party apps to take over mappings" on in Flydigi Space Station; Settings says so when it is off. While NX
      Launcher+ holds a Flydigi controller its XInput side is quiet; quitting the app lets it go.
+   - **Swap A/B and X/Y in games** (Settings → Controllers, off by default): Switch games expect Nintendo's layout, so
+     by default an Xbox or PlayStation controller plays by position (the bottom button is Switch B, the right one
+     Switch A). Turned on, every such controller presses the Switch button its label names, on every path into a game:
+     a stream client's controllers, SDL / Flydigi pads, a MacNativeGames game's own controllers (`TOTK_FACE_BUTTONS=label`,
+     while the game's controller type is Auto) and an nxnative game's (dmhost has no setting for it, so NXRemote is
+     loaded with `NXL_SWAP_FACE=1` and trades GameController's A/B and X/Y in the game's process). Nintendo controllers
+     keep their labels either way; the launcher's own menus keep "bottom confirms". It applies from a game's next
+     start. It replaces the stream's "Xbox / PlayStation face buttons" choice (By label carries over as on).
    - **Controller batteries**: a controller that reports its battery (GameController's battery, Flydigi's info reply,
      SDL's power info, or a streaming client's battery event) shows it next to "Controller" in the launcher's bottom
      bar (orange at 20% or less), in Settings → Controllers, and for a streaming client's controllers in the stream
@@ -135,7 +143,7 @@ own exported `dm_pad_set_player` / `dm_pad_players` / `dm_motion_set` / `dm_touc
 
 | Client input | What the game receives |
 |---|---|
-| Controllers | Real analog Switch pads, up to 8 players. Face buttons follow position, as nxnative maps physical pads. Triggers → ZL/ZR, Start/Back → +/−. |
+| Controllers | Real analog Switch pads, up to 8 players. Face buttons follow position, as nxnative maps physical pads, or their labels with Swap A/B and X/Y on. Triggers → ZL/ZR, Start/Back → +/−. |
 | Controller motion | Gyro and accelerometer of controllers that have them (DualSense, DualShock 4, Switch Pro, Joy-Con), for gyro aiming and motion controls. The host asks the client for them at 120 Hz (Sunshine's motion extension); the client must support it. |
 | Keyboard | Player 1 with nxnative's default key map: WASD left stick, arrows D-pad (Shift+arrows right stick), J K U I = A B X Y, Q/E = L/R, Z/C = ZL/ZR, Return/Tab = +/−. |
 | Mouse, touch, pen | The touchscreen. |

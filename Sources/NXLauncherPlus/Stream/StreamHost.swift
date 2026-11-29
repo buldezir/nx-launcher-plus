@@ -55,6 +55,8 @@ final class StreamServer {
     @ObservationIgnored private var savedLibraryStyle: NSWindow.StyleMask?
 
     @ObservationIgnored let library: GameLibrary
+    /// Its face-button choice applies to streamed games too.
+    @ObservationIgnored let localControllers: LocalControllers
     @ObservationIgnored let runner: GameRunner
     @ObservationIgnored private var core: StreamCore?
     @ObservationIgnored private let shared = SharedStreamSettings()
@@ -68,9 +70,10 @@ final class StreamServer {
     /// The client's picture, from the last launch or resume: a stream display is made this size.
     @ObservationIgnored private var clientMode = StreamDisplays.Mode(width: 1920, height: 1080, refresh: 60)
 
-    init(library: GameLibrary, runner: GameRunner) {
+    init(library: GameLibrary, runner: GameRunner, controllers: LocalControllers) {
         self.library = library
         self.runner = runner
+        self.localControllers = controllers
         enabled = UserDefaults.standard.bool(forKey: "stream.enabled")
         syncSettings()
         observeConfig()
@@ -214,7 +217,7 @@ final class StreamServer {
     private func observeConfig() {
         withObservationTracking {
             _ = (config.hostName, config.preferHEVC, config.maxBitrateKbps, config.fullscreenGames, config.offerDesktop,
-                 config.offerLauncher, config.faceButtons, config.virtualDisplay)
+                 config.offerLauncher, localControllers.swapFaceButtons, config.virtualDisplay)
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -230,7 +233,7 @@ final class StreamServer {
     private func syncSettings() {
         shared.update(hostName: config.hostName, hevc: config.preferHEVC, cap: config.maxBitrateKbps,
                       fullscreen: config.fullscreenGames, desktop: config.offerDesktop, launcher: config.offerLauncher,
-                      faceButtons: config.faceButtons)
+                      faceButtons: localControllers.faceButtons)
     }
 
     private func makeHooks() -> StreamHooks {

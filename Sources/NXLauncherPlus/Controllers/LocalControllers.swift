@@ -43,6 +43,14 @@ final class LocalControllers {
             apply()
         }
     }
+    /// Games get Xbox and PlayStation controllers' face buttons by label (the button marked A is Switch A), not by
+    /// position (the bottom one is Switch B, as on a Switch). Every way a controller reaches a game follows it: a
+    /// stream's controllers, SDL / Flydigi pads, a MacNativeGames game's own controllers (`TOTK_FACE_BUTTONS`) and an
+    /// nxnative game's (NXRemote swaps them in its process). Nintendo controllers keep their labels either way.
+    var swapFaceButtons: Bool {
+        didSet { UserDefaults.standard.set(swapFaceButtons, forKey: "controllers.swapFaceButtons") }
+    }
+    var faceButtons: FaceButtonLayout { swapFaceButtons ? .label : .position }
     private(set) var pads: [LocalPad] = []
     /// The pads GameController reads (not while SDL reads everything), for their batteries in the UI.
     private(set) var systemPads: [LocalPad] = []
@@ -56,7 +64,6 @@ final class LocalControllers {
     @ObservationIgnored private var sdl: SDLControllers?
     @ObservationIgnored private weak var navigator: GamepadNavigator?
     @ObservationIgnored private weak var runner: GameRunner?
-    @ObservationIgnored private var faceButtons: () -> FaceButtonLayout = { .position }
     @ObservationIgnored private var dsu: DSUServer?
     @ObservationIgnored private var activity: NSObjectProtocol?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -64,17 +71,18 @@ final class LocalControllers {
     @ObservationIgnored private var batteryTimer: Timer?
 
     init() {
-        backend = UserDefaults.standard.string(forKey: "controllers.backend").flatMap(ControllerBackend.init(rawValue:)) ?? .systemFlydigi
+        let d = UserDefaults.standard
+        backend = d.string(forKey: "controllers.backend").flatMap(ControllerBackend.init(rawValue:)) ?? .systemFlydigi
+        // it was the stream's "Xbox / PlayStation face buttons" choice before it applied everywhere
+        swapFaceButtons = d.object(forKey: "controllers.swapFaceButtons") as? Bool ?? (d.string(forKey: "stream.faceButtons") == "label")
         hub.onPadsChanged = { [weak self] list in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.padsChanged(list) } }
         }
     }
 
-    func start(navigator: GamepadNavigator, runner: GameRunner, faceButtons: @escaping () -> FaceButtonLayout,
-               onExitCombo: @escaping @MainActor () -> Void) {
+    func start(navigator: GamepadNavigator, runner: GameRunner, onExitCombo: @escaping @MainActor () -> Void) {
         self.navigator = navigator
         self.runner = runner
-        self.faceButtons = faceButtons
         hub.onExitCombo = { DispatchQueue.main.async { MainActor.assumeIsolated { onExitCombo() } } }
         // menu actions only while the launcher is in front, as for GameController pads
         hub.setLauncher(LauncherInputSink { [weak navigator] action, pressed in
@@ -174,7 +182,7 @@ final class LocalControllers {
 
     private func observeSessions() {
         withObservationTracking {
-            _ = runner?.sessions
+            _ = (runner?.sessions, swapFaceButtons)
         } onChange: { [weak self] in
             Task { @MainActor in self?.routeToGame(); self?.observeSessions() }
         }
@@ -185,7 +193,7 @@ final class LocalControllers {
     private func routeToGame() {
         guard let runner else { return }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let layout = faceButtons()
+        let layout = faceButtons
         for s in runner.sessions.values where !s.streamed {
             guard let host = runner.hostApp(for: s.game), host.processIdentifier == front else { continue }
             if let sock = s.remoteSocket {
@@ -217,6 +225,8 @@ extension LocalPad {
 }
 
 extension LocalControllers {
+    static let swapNote = "On: Xbox and PlayStation controllers press the Switch button their label names (A is A). Off: buttons keep the Switch's places (the bottom one is B). Nintendo controllers match their labels either way. Applies from a game's next start; a MacNativeGames game follows it while its own controller type is Auto."
+
     /// Settings' note under the choice: what it reads, and why SDL is not running.
     var backendNote: String {
         var note = backend.detail
