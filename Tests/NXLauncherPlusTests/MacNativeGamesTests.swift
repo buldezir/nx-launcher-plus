@@ -19,7 +19,7 @@ private func temp(_ name: String) throws -> URL {
 
 /// A throwaway MacNativeGames app as NX2Apple builds it: one executable, `Resources/totk`, MNGWorkFolder naming the title.
 private func makeMacNativeGame(titleID: String = "0100000000000A01", in library: URL? = nil,
-                               file: String = "The Legend of Zelda - Test Game") throws -> Game {
+                               file: String = "The Legend of Zelda - Test Game", reads names: [String] = []) throws -> Game {
     _ = testRoot
     let library = try library ?? temp("mng-lib")
     let app = library.appendingPathComponent("\(file).app")
@@ -33,7 +33,8 @@ private func makeMacNativeGame(titleID: String = "0100000000000A01", in library:
     try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         .write(to: app.appendingPathComponent("Contents/Info.plist"))
     let binary = app.appendingPathComponent("Contents/MacOS/\(exe)")
-    try Data("#!/bin/sh\n".utf8).write(to: binary)
+    // the names a real build's executable holds as C strings (MacNativeBuildScan); none: a build that cannot be read
+    try Data(("#!/bin/sh\n\0" + names.map { $0 + "\0" }.joined()).utf8).write(to: binary)
     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
     return try #require(Game(bundleURL: app))
 }
@@ -269,8 +270,154 @@ func savedHashMatchesTheGames() throws {
     let file = mng.dataFolder.appendingPathComponent("graphics-frame.txt")
     #expect(try String(contentsOf: file, encoding: .utf8) == "lock-60\n")
     #expect(store.savedValue(for: frame) == "lock-60")
-    store.set("off", for: frame, inherited: frame.defaultValue)                // the default: no file
+    // the launcher's default is said too: with no file the game takes its own, which can be another
+    store.set("off", for: frame, inherited: frame.defaultValue)
+    #expect(try String(contentsOf: file, encoding: .utf8) == "off\n")
+    store.clear(frame)                                                         // reset: the game's own default
     #expect(!FileManager.default.fileExists(atPath: file.path))
+}
+
+/// The settings offered are the files the build reads: Ocarina of Time's canvas, quality profile and aspect ratio, and
+/// no HDR; Donkey Kong Bananza's render size (with the one set in its panel) and aspect ratio; Ocarina of Time starts
+/// locked at 30 with no frame mode.
+@Test func settingsAreTheOnesTheBuildReads() throws {
+    let common = ["graphics-frame.txt", "graphics-overlay.txt", "fps-graph.txt", "controller-type.txt", "rumble.txt",
+                  "rumble-gain.txt", "gyro.txt", "mouse.txt", "controller-background.txt", "dsu.txt", "graphics-aspect.txt",
+                  "TOTK_ASPECT", "graphics-output.txt"]
+    let oot = try makeMacNativeGame(titleID: "0400486024DEC000", reads: common + ["graphics-canvas.txt", "graphics-profile.txt"])
+    let ootEnvs = GameSetting.load(for: oot).map(\.env)
+    #expect(ootEnvs.contains("graphics-canvas.txt") && ootEnvs.contains("graphics-profile.txt"))
+    #expect(ootEnvs.contains("TOTK_ASPECT"))
+    #expect(!ootEnvs.contains("hdr.txt") && !ootEnvs.contains("graphics-output.txt") && !ootEnvs.contains("graphics-output-size.txt"))
+    #expect(GameSetting.load(for: oot).first { $0.env == "graphics-frame.txt" }?.defaultValue == "lock-30")
+
+    let dkb = try makeMacNativeGame(titleID: "040074A01BF12000", reads: common + ["graphics-output-size.txt"])
+    let mng = try #require(dkb.mng)
+    defer { try? FileManager.default.removeItem(at: mng.dataFolder) }
+    MacNativeSettingFiles.write("3360x1440", to: mng.settingsFile("graphics-output-size.txt", shared: false))
+    let size = try #require(GameSetting.load(for: dkb).first { $0.env == "graphics-output-size.txt" })
+    #expect(size.defaultValue == "1920x1080")
+    #expect(size.accepts("3360x1440") && size.accepts("3840x2160"))
+    #expect(GameSetting.load(for: dkb).first { $0.env == "graphics-frame.txt" }?.defaultValue == "off")
+    #expect(GameSetting.load(for: dkb).map(\.env).contains("TOTK_ASPECT"))
+    #expect(!GameSetting.load(for: dkb).map(\.env).contains("hdr.txt"))
+
+    // an executable with no settings file names in it (could not be read): the classic rows, HDR included
+    let unknown = try makeMacNativeGame()
+    #expect(GameSetting.load(for: unknown).map(\.env).contains("hdr.txt"))
+    #expect(!GameSetting.load(for: unknown).map(\.env).contains("TOTK_ASPECT"))
+}
+
+/// Auto resolution is NX Launcher+'s: kept in its own defaults, it writes the size that fits the picture to the
+/// game's file before each start: the display's height up to 1440 lines, 1440 upscaled above that.
+@Test func autoResolutionFitsThePicture() throws {
+    // Tears of the Kingdom's modes, Ocarina of Time's canvases, Donkey Kong Bananza's sizes at the shape it draws
+    #expect(MacNativeGame.fittingResolution("graphics-output.txt", height: 1080, ratio: 16.0 / 9) == "0")
+    #expect(MacNativeGame.fittingResolution("graphics-output.txt", height: 1440, ratio: 16.0 / 9) == "2")
+    #expect(MacNativeGame.fittingResolution("graphics-output.txt", height: 3240, ratio: 21.0 / 9) == "3")
+    #expect(MacNativeGame.fittingResolution("graphics-canvas.txt", height: 800, ratio: 16.0 / 9) == "1")
+    #expect(MacNativeGame.fittingResolution("graphics-canvas.txt", height: 2160, ratio: 16.0 / 9) == "6")
+    #expect(MacNativeGame.fittingResolution("graphics-output-size.txt", height: 3240, ratio: 21.0 / 9) == "3360x1440")
+    #expect(MacNativeGame.fittingResolution("graphics-output-size.txt", height: 1080, ratio: 16.0 / 9) == "1920x1080")
+    #expect(MacNativeGame.fittingResolution("graphics-output-size.txt", height: 1600, ratio: 1.6) == "2304x1440")
+
+    let game = try makeMacNativeGame(reads: ["graphics-output-size.txt", "graphics-aspect.txt", "TOTK_ASPECT"])
+    let mng = try #require(game.mng)
+    let store = GameSettingsStore(game: game)
+    let size = try #require(GameSetting.load(for: game).first { $0.env == "graphics-output-size.txt" })
+    defer { store.clear(size); try? FileManager.default.removeItem(at: mng.dataFolder) }
+    let file = mng.settingsFile("graphics-output-size.txt", shared: false)
+    #expect(size.accepts(MacNativeGame.autoResolution))
+    #expect(store.applyAutoResolution(height: 2160, ratio: 16.0 / 9).isEmpty)       // not chosen: nothing written
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+
+    store.set(MacNativeGame.autoResolution, for: size, inherited: size.defaultValue)
+    #expect(store.savedValue(for: size) == MacNativeGame.autoResolution)
+    #expect(!FileManager.default.fileExists(atPath: file.path))                    // written at the start
+    MacNativeSettingFiles.write("2.3333333", to: mng.settingsFile("graphics-aspect.txt", shared: false))
+    #expect(abs(mng.drawRatio(passed: nil) - 2.3333333) < 1e-6)                      // the panel's aspect ratio
+    #expect(mng.drawRatio(passed: "16:10") == 1.6)                                   // the one passed wins
+    store.applyAutoResolution(height: 3240, ratio: mng.drawRatio(passed: "21:9"))
+    #expect(MacNativeSettingFiles.read(file) == "3360x1440")
+    #expect(store.savedValue(for: size) == MacNativeGame.autoResolution)            // still Auto
+
+    store.set("1920x1080", for: size, inherited: size.defaultValue)                  // a size of its own again
+    #expect(store.savedValue(for: size) == "1920x1080")
+    store.applyAutoResolution(height: 3240, ratio: 21.0 / 9)
+    #expect(MacNativeSettingFiles.read(file) == "1920x1080")
+}
+
+@Test func buildScanFindsWholeNames() {
+    let data = Data("x\0hdr.txt\0%s/notes.txt\0TOTK_DSU\0graphics-canvas.txt\0prefix hdr2.txt\0DM_SAVE\0ok".utf8)
+    #expect(MacNativeBuildScan.scan(data) == ["hdr.txt", "TOTK_DSU", "graphics-canvas.txt", "DM_SAVE"])
+}
+
+/// nxnative's shared frame rate, rumble and console mode reach a MacNativeGames game through its own files while it
+/// has no choice of its own; a change made in the game's panel is its own from then on.
+@MainActor @Test func sharedDefaultsReachTheGamesFiles() throws {
+    let game = try makeMacNativeGame(reads: ["graphics-frame.txt", "rumble.txt", "graphics-canvas.txt", "graphics-profile.txt"])
+    let mng = try #require(game.mng)
+    let defaults = GameDefaults(games: { [game] })
+    let saved = ["DM_FPS_TARGET", "DM_RUMBLE", "DM_OPMODE"].map { ($0, defaults.value($0)) }
+    let store = GameSettingsStore(game: game)
+    let settings = GameSetting.load(for: game)
+    let frame = try #require(settings.first { $0.env == "graphics-frame.txt" })
+    let profile = try #require(settings.first { $0.env == "graphics-profile.txt" })
+    defer {
+        for (env, v) in saved { defaults.set(v, for: env) }
+        settings.forEach(store.clear)
+        try? FileManager.default.removeItem(at: mng.dataFolder)
+    }
+    let frameFile = mng.settingsFile("graphics-frame.txt", shared: false)
+    for (env, _) in saved { defaults.set(nil, for: env) }
+    #expect(!FileManager.default.fileExists(atPath: frameFile.path))
+    #expect(defaults.inherited(frame) == "lock-30")                        // the game's own default
+
+    defaults.set("60", for: "DM_FPS_TARGET")
+    #expect(MacNativeSettingFiles.read(frameFile) == "lock-60")              // written for the game
+    #expect(store.savedValue(for: frame) == nil)                            // but no choice of its own
+    #expect(defaults.inherited(frame) == "lock-60")
+    defaults.set("1", for: "DM_OPMODE")
+    #expect(MacNativeSettingFiles.read(mng.settingsFile("graphics-profile.txt", shared: false)) == "0")   // docked
+    #expect(store.savedValue(for: profile) == nil)
+    defaults.set("30", for: "DM_FPS_TARGET")
+    #expect(MacNativeSettingFiles.read(frameFile) == "lock-30")              // follows
+    defaults.set(nil, for: "DM_FPS_TARGET")
+    #expect(!FileManager.default.fileExists(atPath: frameFile.path))         // back to the game's own default
+
+    defaults.set("60", for: "DM_FPS_TARGET")
+    MacNativeSettingFiles.write("interp-5", to: frameFile)                    // the game's panel
+    defaults.set("30", for: "DM_FPS_TARGET")
+    #expect(MacNativeSettingFiles.read(frameFile) == "interp-5")             // its own now, kept
+    #expect(store.savedValue(for: frame) == "interp-5")
+}
+
+/// Games opened elsewhere read NX Launcher+'s DSU server from their own DSU setting: written where there is none (or
+/// where NX Launcher+ wrote it), never over the player's, and taken away again only where NX Launcher+ wrote it.
+@Test func bridgeFilesPointGamesAtTheLauncher() throws {
+    let suite = "test.nxlauncherplus.\(UUID().uuidString)"
+    let d = try #require(UserDefaults(suiteName: suite))
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let game = try makeMacNativeGame()
+    let mng = try #require(game.mng)
+    defer { try? FileManager.default.removeItem(at: mng.dataFolder) }
+    func files() -> [String?] { MacNativeBridgeFiles.current(mng) }
+
+    MacNativeBridgeFiles.keep(mng, endpoint: "127.0.0.1:26760", defaults: d)
+    #expect(files() == ["on", "127.0.0.1:26760", "0"])
+    #expect(MacNativeBridgeFiles.points(mng, at: "127.0.0.1:26760"))
+    MacNativeBridgeFiles.keep(mng, endpoint: "127.0.0.1:26761", defaults: d)   // the server moved: follows
+    #expect(files() == ["on", "127.0.0.1:26761", "0"])
+    MacNativeBridgeFiles.keep(mng, endpoint: nil, defaults: d)                 // turned off: taken away
+    #expect(files() == [nil, nil, nil])
+
+    // the player's own DSU server, set in the game: kept either way
+    let own: [String] = ["on", "192.168.1.5:26760", "1"]
+    for (name, word) in zip(MacNativeBridgeFiles.names, own) { MacNativeSettingFiles.write(word, to: mng.settingsFile(name, shared: false)) }
+    MacNativeBridgeFiles.keep(mng, endpoint: "127.0.0.1:26760", defaults: d)
+    #expect(files() == own)
+    MacNativeBridgeFiles.keep(mng, endpoint: nil, defaults: d)
+    #expect(files() == own)
 }
 
 @MainActor
@@ -433,4 +580,18 @@ func realCloudFolderDryRun() throws {
     #expect(MacNativeGame.aspect(width: 5120, height: 1440) == "32:9")
     #expect(MacNativeGame.aspect(width: 3440, height: 1440) == "21:9")
     #expect(MacNativeGame.aspect(width: 0, height: 100) == nil)
+}
+
+/// Live check (NXL_REAL_SETTINGS=<library folder>), read-only: what the launcher offers for each real build there.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["NXL_REAL_SETTINGS"] != nil))
+func realBuildSettings() throws {
+    let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["NXL_REAL_SETTINGS"]!)
+    for name in try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() where name.hasSuffix(".app") {
+        guard let game = Game(bundleURL: folder.appendingPathComponent(name)), let mng = game.mng, mng.totkRuntime else { continue }
+        let rows = GameSetting.load(for: game).map { s -> String in
+            let follows = s.follows.map { " ← \($0.env)" } ?? ""
+            return "\(s.env) [default \(s.defaultValue)]\(follows)"
+        }
+        print("== \(name) (aspect: \(mng.hasAspectSetting), dsu: \(mng.reads("dsu.txt")))\n   " + rows.joined(separator: "\n   "))
+    }
 }

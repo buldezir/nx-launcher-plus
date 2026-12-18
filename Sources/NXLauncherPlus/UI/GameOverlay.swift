@@ -26,14 +26,18 @@ final class GameOverlay {
     @ObservationIgnored let controllers: LocalControllers
     @ObservationIgnored private let navigator: GamepadNavigator
     @ObservationIgnored private let showLibrary: () -> Void
+    /// The library again once a quit game is gone (AppModel.returnToLibrary).
+    @ObservationIgnored private let returnToLibrary: @MainActor () -> Void
     @ObservationIgnored private var panel: OverlayPanel?
     @ObservationIgnored private var host: NSRunningApplication?
 
-    init(runner: GameRunner, controllers: LocalControllers, navigator: GamepadNavigator, showLibrary: @escaping () -> Void) {
+    init(runner: GameRunner, controllers: LocalControllers, navigator: GamepadNavigator, showLibrary: @escaping () -> Void,
+         returnToLibrary: @escaping @MainActor () -> Void) {
         self.runner = runner
         self.controllers = controllers
         self.navigator = navigator
         self.showLibrary = showLibrary
+        self.returnToLibrary = returnToLibrary
     }
 
     func show(_ game: Game, host: NSRunningApplication) {
@@ -89,8 +93,8 @@ final class GameOverlay {
         case .quit:
             guard confirmingQuit, let game else { confirmingQuit = true; return }
             log.info("in-game menu: quitting \(game.name, privacy: .public)")
-            runner.stop(game)
-            showLibrary()
+            runner.stop(game, then: returnToLibrary)
+            showLibrary()   // at once, while the menu has the keyboard; again once the game is gone
             close()
         }
     }

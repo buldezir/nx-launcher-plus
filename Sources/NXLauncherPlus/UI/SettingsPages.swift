@@ -45,7 +45,7 @@ final class GameSettingsPage: BigSettingsPage {
         if !saved.isEmpty {
             r.append(BigRow(id: "useDefaults", section: "More", title: "Use defaults for every setting",
                             detail: "Removes this game's own choices: everything follows Settings › Game Defaults.",
-                            action: { [unowned self] in store.resetAll(settings); reload() }))
+                            action: { [unowned self] in store.resetAll(settings); defaults.applyFollowed(to: game); reload() }))
         }
         return r
     }
@@ -93,7 +93,12 @@ final class GameSettingsPage: BigSettingsPage {
         if !enabled(s), let needs = s.needs, let other = settings.first(where: { $0.env == needs.env }) {
             detail.append("Needs \(other.label): \(SettingControl.label(other, needs.value)).")
         } else if own {
+            if saved[s.env] == MacNativeGame.autoResolution, let last = store.fileValue(s) {
+                detail.append("Last start: \(SettingControl.label(s, last)).")
+            }
             detail.append("This game's own choice. Default: \(SettingControl.label(s, defaults.inherited(s))).")
+        } else if defaults.followedValue(s) != nil {
+            detail.append("From Game Defaults.")
         }
         var row = SettingRows.row(s, id: s.env, section: s.section, value: current(s), allowGameDefault: false) { [unowned self] v in
             if let v { set(s, v) }
@@ -101,12 +106,21 @@ final class GameSettingsPage: BigSettingsPage {
         row.detail = detail.joined(separator: " ")
         row.marked = own
         row.enabled = enabled(s)
-        row.reset = own ? { [unowned self] in store.clear(s); reload() } : nil
+        row.reset = own ? { [unowned self] in store.clear(s); defaults.applyFollowed(to: game); reload() } : nil
         return row
     }
 
     private func set(_ s: GameSetting, _ v: String) {
         let inherited = defaults.inherited(s)
+        if case .file = s.storage {
+            // a settings file says every choice; the shared default it follows stays the launcher's to keep
+            if let shared = defaults.followedValue(s), s.same(v, shared) {
+                store.clear(s); store.follow(s, wanted: shared); saved[s.env] = nil
+            } else {
+                store.set(v, for: s, inherited: inherited); saved[s.env] = v
+            }
+            return
+        }
         store.set(v, for: s, inherited: inherited)
         saved[s.env] = s.same(v, inherited) ? nil : v
     }
@@ -206,6 +220,10 @@ final class AppSettingsPage: BigSettingsPage {
                                          options: ControllerBackend.allCases.map { ($0, $0.title) }, current: c.backend) { c.backend = $0 },
                  BigSettingsModel.toggle("swapFaceButtons", section: section, title: "Swap A/B and X/Y in games",
                                          detail: LocalControllers.swapNote, on: c.swapFaceButtons) { c.swapFaceButtons = $0 }]
+        if c.backend != .system {
+            r.append(BigSettingsModel.toggle("bridgeOutside", section: section, title: "Also in games opened elsewhere",
+                                             detail: LocalControllers.bridgeNote, on: c.bridgeOutside) { c.bridgeOutside = $0 })
+        }
         r += c.connected.map { BigRow(id: "pad.\($0.id)", section: section, title: $0.name, value: $0.statusValue, detail: $0.summary) }
         return r
     }

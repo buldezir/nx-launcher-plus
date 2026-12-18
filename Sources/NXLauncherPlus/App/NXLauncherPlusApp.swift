@@ -97,9 +97,11 @@ final class AppModel {
         server = StreamServer(library: library, runner: runner, controllers: controllers)
         server.navigator = gamepad
         server.exitCombos = exits
-        overlay = GameOverlay(runner: runner, controllers: controllers, navigator: gamepad, showLibrary: { AppModel.shared.showLibrary() })
+        overlay = GameOverlay(runner: runner, controllers: controllers, navigator: gamepad, showLibrary: { AppModel.shared.showLibrary() },
+                              returnToLibrary: { AppModel.shared.returnToLibrary() })
         defaults.attach { [library] in library.games }
-        library.onChange = { [defaults] _ in defaults.applyAll() }
+        controllers.games = { [library] in library.games }
+        library.onChange = { [defaults, controllers] _ in defaults.applyAll(); controllers.keepBridgeFiles() }
         gamepad.onTrigger = { [unowned self] in toggleOverlay() }
         gamepad.onGuide = { [unowned self] in guidePressed() }
         hotKey.onPress = { [unowned self] in exitFrontGame(from: "keyboard") }
@@ -137,13 +139,34 @@ final class AppModel {
               let game = library.games.first(where: { runner.hostApp(for: $0)?.processIdentifier == front.processIdentifier })
         else { return }
         log.info("exit combo (\(source, privacy: .public)): quitting \(game.name, privacy: .public)")
-        runner.stop(game)
+        runner.stop(game, then: { AppModel.shared.returnToLibrary() })
         showLibrary()
     }
 
     func showLibrary() {
         NSApp.comeToFront()
         if let w = LibraryWindow.find() { w.makeKeyAndOrderFront(nil) } else { openLibrary?() }
+    }
+
+    /// After a game quit from here is gone: the library, once more. The game's full-screen Space closing makes macOS
+    /// switch to another Space and its app, which took the front from the library shown at the quit. Shown when that
+    /// switch is over, and again a second later if something else is still in front.
+    func returnToLibrary() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            MainActor.assumeIsolated {
+                let model = AppModel.shared
+                guard !model.server.isStreaming else { return }
+                log.info("game gone: showing the library")
+                model.showLibrary()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    MainActor.assumeIsolated {
+                        guard NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid() else { return }
+                        log.info("library still behind \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app", privacy: .public): showing it again")
+                        model.showLibrary()
+                    }
+                }
+            }
+        }
     }
 
     /// Keeps the controller combo current and holds the keyboard shortcut only while a game runs.

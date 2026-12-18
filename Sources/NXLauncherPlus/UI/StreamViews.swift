@@ -237,6 +237,12 @@ private struct ControllerSettings: View {
                 Text("Swap A/B and X/Y in games")
                 Text(LocalControllers.swapNote).font(.caption)
             }
+            if controllers.backend != .system {
+                Toggle(isOn: $controllers.bridgeOutside) {
+                    Text("Also in games opened elsewhere")
+                    Text(LocalControllers.bridgeNote).font(.caption)
+                }
+            }
             ForEach(controllers.connected) { pad in
                 LabeledContent {
                     Text(pad.summary).foregroundStyle(pad.problem == nil ? .secondary : Color.orange)

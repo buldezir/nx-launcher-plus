@@ -27,6 +27,8 @@ struct MacNativeGame: Hashable, Sendable {
     /// `DM_SAVE` in the app's LSEnvironment, `<NX2Apple folder>/save/<TITLE ID>`. The game then plays as one fixed user
     /// and does not sync (its log: "external DM_SAVE mode", "[cloud-save] off: save path does not identify a user").
     let fixedSaveFolder: URL?
+    /// The app's executable: launcher, runtime and settings panel in one (the game's code is in Resources/totk).
+    let executableURL: URL
 
     static let launcherBundleID = "org.macnativegames.launcher"   // the MNG Launcher app itself, not a game
 
@@ -52,6 +54,7 @@ struct MacNativeGame: Hashable, Sendable {
         else { return nil }
         bundleID = id.isEmpty ? "org.macnativegames.\(exe.lowercased())" : id
         executable = exe
+        executableURL = bundleURL.appendingPathComponent("Contents/MacOS/\(exe)")
         totkRuntime = FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Resources/totk").path)
         titleID = Self.titleID(plist: plist, executable: exe)
         contributionFolder = plist["MNGContributionFolder"] as? String
@@ -86,8 +89,13 @@ struct MacNativeGame: Hashable, Sendable {
     /// Not the game's: GameRunner takes it out and passes `TOTK_ASPECT` (the display's shape, a fixed ratio, or none).
     static let aspectEnv = "NXL_ASPECT"
     static let autoAspect = "auto", gameAspect = "game"
-    /// Builds that take `TOTK_ASPECT` (Tears of the Kingdom's camera patch).
-    var hasAspectSetting: Bool { totkRuntime && (executable == "TOTK" || titleID == Self.knownTitleIDs["TOTK"]) }
+    /// Builds that take `TOTK_ASPECT`: Tears of the Kingdom's camera patch, and the builds whose settings panel has an
+    /// aspect ratio of its own (graphics-aspect.txt, which `TOTK_ASPECT` overrides: Ocarina of Time, Donkey Kong Bananza).
+    var hasAspectSetting: Bool {
+        guard totkRuntime else { return false }
+        if executable == "TOTK" || titleID == Self.knownTitleIDs["TOTK"] { return true }
+        return reads("graphics-aspect.txt") && buildNames.contains("TOTK_ASPECT")
+    }
     static let cloudFolderEnv = "TOTK_CLOUD_SAVE_FOLDER"   // the sync folder; the game uses <folder>/<cloudName>
     static let cloudDirEnv = "TOTK_CLOUD_SAVE_DIR"         // "0": no sync this start
     /// Where the game's own Save Sync menu keeps the folder (runtime.h RUNTIME_SAVE_SYNC_DEFAULTS), for every game.
@@ -97,7 +105,10 @@ struct MacNativeGame: Hashable, Sendable {
     // MARK: Settings
 
     /// What the launcher offers for this game: the language (its build no longer has a choice of its own: it follows
-    /// the Mac's, and `TOTK_LANG`), and the settings panel's (key 1) main rows, written to the same files.
+    /// the Mac's, and `TOTK_LANG`), and the settings panel's (key 1) main rows, written to the same files. Only the files
+    /// this build reads: each game's panel has its own rows (Ocarina of Time's resolution is its canvas, Donkey Kong
+    /// Bananza's a render size; HDR is Tears of the Kingdom's). A few follow nxnative's shared defaults while the game
+    /// has no choice of its own (GameSetting.follows: frame rate, rumble, console mode).
     func settings() -> [GameSetting] {
         guard totkRuntime else { return [] }
         let file = { (name: String) in GameSetting.Storage.file(name, shared: false) }
@@ -113,14 +124,43 @@ struct MacNativeGame: Hashable, Sendable {
                         note: "Full screen needs Accessibility for NX Launcher+. Not for a game started from a stream.",
                         defaultValue: "0", basic: true, needs: nil, storage: .launch(Self.fullScreenEnv)),
         ]
-        if executable == "TOTK" || executable == "BotW" {
-            list.append(GameSetting(env: "graphics-output.txt", kind: .choice([
+        let auto: (value: String, label: String) = (Self.autoResolution, "Auto (fits the display)")
+        if reads("graphics-canvas.txt") {
+            // Ocarina of Time: the canvas and the 3D picture together (games/oot settings_game.h settings_oot_output_row)
+            list.append(GameSetting(env: "graphics-canvas.txt", kind: .choice([auto,
+                ("0", "720p (from 480p)"), ("1", "720p (native)"), ("2", "1080p (from 720p)"), ("3", "1080p (native)"),
+                ("4", "2K (from 1080p)"), ("5", "2K (2560×1440 native)"), ("6", "4K (from 2K)"), ("7", "4K (3840×2160 native)"),
+            ]), section: "Display", label: "Resolution",
+               note: "The picture and the window's size. Not while the game's own \"Resolution follows the window\" is on. \(Self.autoResolutionNote)",
+               defaultValue: "1", basic: true, needs: nil, storage: file("graphics-canvas.txt")))
+        } else if reads("graphics-output-size.txt") {
+            // Donkey Kong Bananza: the size the game draws at, any width×height (its panel's Custom); 1080p without one
+            var sizes: [(value: String, label: String)] = [auto, ("1280x720", "720p"), ("1920x1080", "1080p"),
+                                                           ("2560x1440", "2K (2560×1440)"), ("3840x2160", "4K (3840×2160)")]
+            if let own = MacNativeSettingFiles.read(settingsFile("graphics-output-size.txt", shared: false)),
+               !sizes.contains(where: { $0.value == own }), Self.isSize(own) {
+                sizes.append((own, own.replacingOccurrences(of: "x", with: "×")))
+            }
+            list.append(GameSetting(env: "graphics-output-size.txt", kind: .choice(sizes), section: "Display",
+                                    label: "Resolution",
+                                    note: "The size the game draws at. Its settings panel (key 1) takes any other size too. \(Self.autoResolutionNote)",
+                                    defaultValue: "1920x1080", basic: true, needs: nil, storage: file("graphics-output-size.txt")))
+        } else if executable == "TOTK" || executable == "BotW" {
+            list.append(GameSetting(env: "graphics-output.txt", kind: .choice([auto,
                 ("4", "720p"), ("9", "720p + MetalFX upscaling"), ("0", "1080p"), ("1", "1080p + MetalFX upscaling"),
                 ("2", "2K (2560×1440)"), ("3", "2K + MetalFX upscaling"), ("5", "Native 4K (3840×2160)"),
                 ("10", "4K + MetalFX to 5K"),
             ]), section: "Display", label: "Resolution",
-               note: "A resolution this build does not have keeps 1080p.", defaultValue: "0", basic: true, needs: nil,
-               storage: file("graphics-output.txt")))
+               note: "A resolution this build does not have keeps 1080p. \(Self.autoResolutionNote)", defaultValue: "0",
+               basic: true, needs: nil, storage: file("graphics-output.txt")))
+        }
+        if reads("graphics-profile.txt") {
+            // Ocarina of Time tells the game it is docked or handheld (games/oot settings_game.h settings_oot_profile_row)
+            list.append(GameSetting(env: "graphics-profile.txt", kind: .choice([("0", "Docked"), ("1", "Handheld (faster)")]),
+                                    section: "Display", label: "Quality profile",
+                                    note: "Handheld draws less vegetation and runs faster.",
+                                    defaultValue: "1", basic: true, needs: nil, storage: file("graphics-profile.txt"),
+                                    follows: .init(env: "DM_OPMODE", values: ["1": "0", "0": "1"])))
         }
         if hasAspectSetting {
             // the build reads TOTK_ASPECT at start; its panel offers these four. "Auto" is NX Launcher+'s: the one
@@ -140,16 +180,18 @@ struct MacNativeGame: Hashable, Sendable {
                 ("interp-4", "Unlimited, interpolated"),
             ]), section: "Display", label: "Frame lock",
                note: "A fixed frame rate, or MetalFX frame interpolation (a frame made between each two).",
-               defaultValue: "off", basic: true, needs: nil, storage: file("graphics-frame.txt")),
+               defaultValue: frameDefault, basic: true, needs: nil, storage: file("graphics-frame.txt"),
+               follows: .init(env: "DM_FPS_TARGET", values: ["30": "lock-30", "60": "lock-60"])),
             GameSetting(env: "graphics-overlay.txt", kind: .choice([
                 ("0", "Off"), ("4", "Bare FPS"), ("2", "FPS + playtime"), ("1", "All"), ("3", "FPS and frame debug info"),
-            ]), section: "Display", label: "Overlay", note: "", defaultValue: "1", basic: true, needs: nil,
-               storage: file("graphics-overlay.txt")),
+            ]), section: "Display", label: "Overlay", note: "The FPS graph is a switch of its own, below.", defaultValue: "1",
+               basic: true, needs: nil, storage: file("graphics-overlay.txt")),
+            // its own switch in every build (hud_box.h: the graph shows whatever the overlay, Off and Bare FPS too)
             GameSetting(env: "fps-graph.txt", kind: .toggle(on: "on", off: "off"), section: "Display", label: "FPS graph",
-                        note: "Shared by every MacNativeGames game.", defaultValue: "on", basic: false, needs: nil,
-                        storage: .file("fps-graph.txt", shared: true)),
+                        note: "Shown with every overlay, Off and Bare FPS too. One switch for every MacNativeGames game.",
+                        defaultValue: "on", basic: true, needs: nil, storage: .file("fps-graph.txt", shared: true)),
             GameSetting(env: "hdr.txt", kind: .choice([("off", "Off"), ("on", "On"), ("auto", "Auto (HDR screens)")]),
-                        section: "Display", label: "HDR", note: "Tears of the Kingdom 1.4.3.", defaultValue: "off",
+                        section: "Display", label: "HDR", note: "", defaultValue: "off",
                         basic: false, needs: nil, storage: file("hdr.txt")),
             GameSetting(env: "controller-type.txt", kind: .choice([
                 ("auto", "Auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("switch", "Switch"),
@@ -157,7 +199,8 @@ struct MacNativeGame: Hashable, Sendable {
                note: "Xbox and PlayStation map the face buttons by position, Switch by label.", defaultValue: "auto",
                basic: true, needs: nil, storage: file("controller-type.txt")),
             GameSetting(env: "rumble.txt", kind: .toggle(on: "on", off: "off"), section: "Controls", label: "Rumble",
-                        note: "", defaultValue: "on", basic: true, needs: nil, storage: file("rumble.txt")),
+                        note: "", defaultValue: "on", basic: true, needs: nil, storage: file("rumble.txt"),
+                        follows: .init(env: "DM_RUMBLE", values: ["1": "on", "0": "off"])),
             GameSetting(env: "rumble-gain.txt", kind: .choice([("0.5", "0.5×"), ("1", "1×"), ("2", "2×"), ("3", "3×"), ("4", "4×")]),
                         section: "Controls", label: "Rumble strength", note: "", defaultValue: "1", basic: false,
                         needs: ("rumble.txt", "on"), storage: file("rumble-gain.txt")),
@@ -171,8 +214,74 @@ struct MacNativeGame: Hashable, Sendable {
                         note: "The game takes the controller while another app is in front.", defaultValue: "off",
                         basic: false, needs: nil, storage: file("controller-background.txt")),
         ]
-        return list
+        return list.filter { s in
+            if case .file(let name, _) = s.storage { return reads(name) }
+            return true
+        }
     }
+
+    /// The frame mode with no graphics-frame.txt: Ocarina of Time (the one build with a canvas) starts locked at 30
+    /// (games/oot settings_game.h settings_restore_begin), the others unlocked.
+    private var frameDefault: String { reads("graphics-canvas.txt") ? "lock-30" : "off" }
+
+    // MARK: Auto resolution
+
+    /// The resolution choice NX Launcher+ makes at each start (GameSettingsStore.applyAutoResolution): kept in its own
+    /// defaults, the file the game reads gets the size that fits.
+    static let autoResolution = "auto"
+    static let resolutionFiles: Set<String> = ["graphics-output.txt", "graphics-canvas.txt", "graphics-output-size.txt"]
+    static let autoResolutionNote = "Auto: at each start from NX Launcher+, the display's own height up to 1440 lines, and on a taller display 1440 lines upscaled with MetalFX where the game can. A start from Finder keeps the last one."
+
+    /// Auto resolution's word for settings file `file`, for a picture `height` pixels tall (the display the game opens
+    /// on, or a stream client's) that the game draws `ratio` wide (Donkey Kong Bananza's size is the whole picture;
+    /// the others draw a 16:9 canvas and widen it themselves). Up to 1440 lines the display's height, from 2000 lines
+    /// on 1440 upscaled: Tears of the Kingdom's 2K + MetalFX (to 4K), Ocarina of Time's 4K from 2K, Donkey Kong
+    /// Bananza 1440 lines (its MetalFX fills the window by default, graphics-mfx-target.txt).
+    static func fittingResolution(_ file: String, height: Int, ratio: Double) -> String? {
+        let step = height >= 2000 ? 3 : height >= 1440 ? 2 : height >= 1080 ? 1 : 0
+        switch file {
+        case "graphics-output.txt": return ["4", "0", "2", "3"][step]          // 720p, 1080p, 2K, 2K + MetalFX
+        case "graphics-canvas.txt": return ["1", "3", "5", "6"][step]          // native 720p, 1080p, 2K; 4K from 2K
+        case "graphics-output-size.txt":
+            let h = [720, 1080, 1440, 1440][step]
+            let w = min(16384, Int((Double(h) * max(0.5, min(ratio, 8)) / 2).rounded()) * 2)
+            return "\(w)x\(h)"
+        default: return nil
+        }
+    }
+
+    /// How wide the game draws, for a start passed `TOTK_ASPECT` `passed` (nil: none): that ratio, else its panel's
+    /// (graphics-aspect.txt), else 16:9.
+    func drawRatio(passed: String?) -> Double {
+        if let passed, let r = Self.aspectChoices.first(where: { $0.name == passed })?.ratio { return r }
+        if let word = MacNativeSettingFiles.read(settingsFile("graphics-aspect.txt", shared: false)),
+           let r = Double(word), r >= 0.5, r <= 8 { return r }
+        return 16.0 / 9
+    }
+
+    /// `<width>x<height>`, as graphics-output-size.txt keeps it.
+    static func isSize(_ s: String) -> Bool {
+        let parts = s.split(separator: "x", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isASCII) && Int($0).map { $0 > 0 && $0 <= 16384 } == true }
+    }
+
+    // MARK: What the build reads
+
+    /// The settings files and variables the build's executable names (MacNativeBuildScan).
+    var buildNames: Set<String> { MacNativeBuildScan.names(in: executableURL) }
+
+    /// Whether the build reads settings file `name`. A build whose executable names no settings file (it could not be
+    /// read) is taken to read the ones the launcher offered every build before it looked.
+    func reads(_ name: String) -> Bool {
+        let names = buildNames
+        guard names.contains(where: { $0.hasSuffix(".txt") }) else { return Self.everyBuildReads.contains(name) }
+        return names.contains(name)
+    }
+
+    static let everyBuildReads: Set<String> = [
+        "graphics-output.txt", "graphics-frame.txt", "graphics-overlay.txt", "fps-graph.txt", "hdr.txt", "controller-type.txt",
+        "rumble.txt", "rumble-gain.txt", "gyro.txt", "mouse.txt", "controller-background.txt", "dsu.txt",
+    ]
 
     static let systemLanguage = "system"
     /// The Switch language codes TOTK_LANG takes (runtime/game_language.h), as nxnative's DM_LANG lists them.
@@ -243,6 +352,92 @@ enum MacNativeSettingFiles {
     }
 
     static func remove(_ url: URL) { try? FileManager.default.removeItem(at: url) }
+}
+
+/// The names a build's executable holds as C strings of their own: the settings files its runtime and panel read
+/// (`hdr.txt`, `graphics-canvas.txt`, …) and its variables (`TOTK_*`, `DM_*`). Builds differ: each game's panel has its
+/// rows, and an older build lacks a newer one's. A few MB, read once per build (again when the app changes).
+enum MacNativeBuildScan {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: [String: (stamp: String, names: Set<String>)] = [:]
+
+    static func names(in executable: URL) -> Set<String> {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: executable.path)
+        let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let stamp = "\(attributes?[.size] as? Int ?? -1)/\(modified)"
+        if let hit = lock.withLock({ cache[executable.path] }), hit.stamp == stamp { return hit.names }
+        let names = (try? Data(contentsOf: executable, options: .alwaysMapped)).map(scan) ?? []
+        lock.withLock { cache[executable.path] = (stamp, names) }
+        return names
+    }
+
+    /// Every NUL-separated run of 3 to 64 name characters (letters, digits, `_ - .`) that is a settings file or a
+    /// variable.
+    static func scan(_ data: Data) -> Set<String> {
+        var out = Set<String>()
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var start = 0, plain = true
+            for i in 0..<bytes.count {
+                let b = bytes[i]
+                if b == 0 {
+                    let length = i - start
+                    if plain, length >= 3, length <= 64 {
+                        let s = String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<i]), as: UTF8.self)
+                        if s.hasSuffix(".txt") || s.hasPrefix("TOTK_") || s.hasPrefix("DM_") { out.insert(s) }
+                    }
+                    start = i + 1; plain = true
+                } else if plain {
+                    let name = (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) || (b >= 0x30 && b <= 0x39)
+                        || b == 0x5F || b == 0x2D || b == 0x2E
+                    if !name { plain = false }
+                }
+            }
+        }
+        return out
+    }
+}
+
+/// The game's own DSU setting, the settings panel's DSU rows (`dsu.txt` on, `dsu-server.txt`, `dsu-slot.txt`:
+/// games/*/runtime/dsu_client.h), pointed at NX Launcher+'s DSU server, so a start from Finder or the Dock gets the
+/// controllers NX Launcher+ reads too. A start from NX Launcher+ passes `TOTK_DSU`, which goes over these. NX Launcher+
+/// remembers the server it wrote (`controllers.bridge.<bundle id>`): a DSU setting the player made in the game stays.
+enum MacNativeBridgeFiles {
+    static let names = ["dsu.txt", "dsu-server.txt", "dsu-slot.txt"]
+
+    static func key(_ mng: MacNativeGame) -> String { "controllers.bridge.\(mng.bundleID)" }
+
+    static func current(_ mng: MacNativeGame) -> [String?] {
+        names.map { MacNativeSettingFiles.read(mng.settingsFile($0, shared: false)) }
+    }
+
+    /// Whether a start of the game reads its pad from the DSU server at `endpoint`.
+    static func points(_ mng: MacNativeGame, at endpoint: String) -> Bool {
+        let now = current(mng)
+        return now[0] == "on" && now[1] == endpoint && (now[2] ?? "0") == "0"
+    }
+
+    /// Points the game at `endpoint`, or (nil) takes away the setting NX Launcher+ wrote.
+    static func keep(_ mng: MacNativeGame, endpoint: String?, defaults: UserDefaults = .standard) {
+        let record = defaults.string(forKey: key(mng))
+        let now = current(mng)
+        let ours = record != nil && now == ["on", record, "0"]
+        if let endpoint {
+            let wanted: [String?] = ["on", endpoint, "0"]
+            if now == wanted {
+                // already so: still NX Launcher+'s if it wrote it, else the player's (set in the game alike), kept
+                if record != nil, record != endpoint { defaults.set(endpoint, forKey: key(mng)) }
+            } else if ours || now.allSatisfy({ $0 == nil }) {
+                for (name, word) in zip(names, wanted) { MacNativeSettingFiles.write(word!, to: mng.settingsFile(name, shared: false)) }
+                defaults.set(endpoint, forKey: key(mng))
+            } else if record != nil {
+                defaults.removeObject(forKey: key(mng))   // changed in the game since: the player's own now
+            }
+        } else if ours {
+            for name in names { MacNativeSettingFiles.remove(mng.settingsFile(name, shared: false)) }
+            defaults.removeObject(forKey: key(mng))
+        }
+    }
 }
 
 // MARK: - Saves

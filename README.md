@@ -21,23 +21,28 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      from one macOS reads itself. B or the trigger again go back to the game. Controllers are watched in the background (the game
      still gets every input). A tap of Guide may also reach the game (nxnative's Home prompt) or macOS (System
      Settings → Game Controllers), so holding it is the default. **⌥⎋** (or ⇧⌘⎋, ⌃⌥Q, off) quits the game in front
-     at once: a system hot key held only while a game runs, so it needs no extra permission. From a streaming client,
+     at once: a system hot key held only while a game runs, so it needs no extra permission. Either way the library
+     comes back once the game is gone (macOS otherwise leaves a full-screen game's Space for another app's). From a streaming client,
      whose player cannot see the menu, the trigger brings the launcher back (or quits a game streamed by itself).
    - **Guide with no game running** brings the library to the front, from any app (also when its window was closed).
    - **More than one display** (a TV next to the laptop): the top bar's **Move to …** button (Up from the shelf, with
      the controller) moves the library to the next display, in full screen if it was. Games started from the library
      open on its display: nxnative is told where (`DM_SCREEN`), a MacNativeGames window is moved there before it goes
      full screen (Accessibility). A game already running stays where it is.
-     Tears of the Kingdom's **Aspect ratio** (Settings… → Display) is *Auto* by default: of the four its panel offers
-     (16:9, 16:10, 21:9, 32:9), the one closest to that display's shape (or the streaming client's picture), passed
-     as `TOTK_ASPECT` at start. A fixed ratio, or the game's own choice, can be picked instead.
+     A MacNativeGames game's **Aspect ratio** (Settings… → Display: Tears of the Kingdom, Ocarina of Time, Donkey Kong
+     Bananza) is *Auto* by default: of the four their panels offer (16:9, 16:10, 21:9, 32:9), the one closest to that
+     display's shape (or the streaming client's picture), passed as `TOTK_ASPECT` at start. A fixed ratio, or the
+     game's own choice, can be picked instead.
    - **Controllers macOS does not support.** Settings → Controllers → *Read controllers with*: **macOS** (the
      GameController framework only), **macOS + Flydigi** (the default: Flydigi controllers such as the Vader 5 Pro and
      Apex 6 too, read through Flydigi's own vendor HID protocol, with gyro and back paddles), or **SDL** (SDL3 reads
      every controller, Flydigi's and many other HID pads included). Such a controller drives the launcher, quits a game
      with the in-game menu, and reaches the game in front when it was started on the Mac: an nxnative game through
      NXRemote (loaded into its `dmhost` at launch), a MacNativeGames game through a DSU server of NX Launcher+'s (it
-     sends only while such a controller is connected). They are players 1, 2, … in connection order, buttons, sticks
+     sends only while such a controller is connected). With *Also in games opened elsewhere* (on by default) a
+     MacNativeGames game opened from Finder or the Dock gets them too while NX Launcher+ runs: NX Launcher+ points the
+     game's own DSU setting (`dsu.txt`, `dsu-server.txt`, `dsu-slot.txt`) at its server, and leaves one the player made
+     in the game alone. They are players 1, 2, … in connection order, buttons, sticks
      and gyro, with the face-button setting below. With SDL, pads macOS reads too (Xbox, DualSense, …) only
      drive the launcher, since games read them themselves. A Flydigi controller sends its input only with "Allow
      third-party apps to take over mappings" on in Flydigi Space Station; Settings says so when it is off. While NX
@@ -117,9 +122,18 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
        it is in front (so it needs Accessibility allowed; a game started from a stream stays a plain window).
      - **Settings**: the build keeps its settings in one-word files under
        `~/Library/Application Support/MacNativeGames/<TOTK|BotW|…>/` that its own settings panel (key 1, or L3 + R3)
-       writes. The Settings sheet edits the main ones there (resolution, frame lock or MetalFX interpolation, overlay,
-       FPS graph, HDR, controller type, rumble and its strength, gyro, mouse, background controller input); a change
-       applies from the game's next start. They are the game's own and are not shared defaults.
+       writes. The Settings sheet edits the main ones there, those the build reads (found in its executable): resolution
+       (Ocarina of Time's canvas, Donkey Kong Bananza's render size), Ocarina of Time's quality profile, frame lock or
+       MetalFX interpolation, overlay, FPS graph, HDR (Tears of the Kingdom), controller type, rumble and its strength,
+       gyro, mouse, background controller input; a change applies from the game's next start. A choice is always
+       written: with no file the game takes its own default (Ocarina of Time locks at 30 fps). Resolution also offers
+       *Auto (fits the display)*: at each start from NX Launcher+ the file gets the size for the display the game opens
+       on (or a stream client's picture): its height up to 1440 lines (720p, 1080p, 1440p), and from 2000 lines 1440
+       upscaled with MetalFX (Tears of the Kingdom 2K + MetalFX, Ocarina of Time 4K from 2K; Donkey Kong Bananza draws
+       1440 lines at the aspect ratio it is given, 3360×1440 at 21:9). A start from Finder keeps the last one. Frame lock, rumble and
+       Ocarina of Time's quality profile follow Settings → Defaults (Frame rate, Game rumble, Console mode) while the
+       game has no choice of its own: NX Launcher+ writes the file for it, and a change made in the game's panel makes
+       it the game's own.
      - **Cloud saves** go through the same folder with the build's own save sync: `TOTK_CLOUD_SAVE_FOLDER` at launch
        (and the Save Sync folder in `org.macnativegames.save-sync`, so a start from Finder syncs too), the save in
        `<folder>/<game name>/Users/<user id>/Saves/current`. Off is `TOTK_CLOUD_SAVE_DIR=0`.

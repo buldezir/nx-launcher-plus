@@ -80,6 +80,7 @@ final class GameRunner {
                     guard let self else { return }
                     self.appsChanged &+= 1
                     if quit, let pid, let s = self.sessions.values.first(where: { $0.pid == pid }) { self.ended(s.game) }
+                    if quit, let pid, let then = self.whenGone.removeValue(forKey: pid) { then() }
                 }
             })
         }
@@ -181,21 +182,32 @@ final class GameRunner {
         if background { env["TOTK_ASSUME_FOCUS"] = "1" }
         let fullScreen = env.removeValue(forKey: MacNativeGame.fullScreenEnv) == "1" && !background
         let aspect = env.removeValue(forKey: MacNativeGame.aspectEnv) ?? MacNativeGame.autoAspect
+        // the display it opens on (the library's, else the main one)
+        let screen = NSScreen.screens.first { $0.displayID == display } ?? NSScreen.screens.first
         if game.mng?.hasAspectSetting == true {
             switch aspect {
             case MacNativeGame.gameAspect: break   // the game's panel's
             case MacNativeGame.autoAspect:
-                // the client's picture; on the Mac the display it opens on (the library's, else the main one)
+                // the client's picture; on the Mac the display's
                 let shape = if let stream, let w = stream.clientWidth, let h = stream.clientHeight {
                     MacNativeGame.aspect(width: Double(w), height: Double(h))
                 } else {
-                    (NSScreen.screens.first { $0.displayID == display } ?? NSScreen.screens.first).flatMap(MacNativeGame.aspect(of:))
+                    screen.flatMap(MacNativeGame.aspect(of:))
                 }
                 if let shape {
                     env["TOTK_ASPECT"] = shape
                     log.info("\(game.name, privacy: .public): aspect ratio \(shape, privacy: .public), closest to its display")
                 }
             default: env["TOTK_ASPECT"] = aspect
+            }
+        }
+        // Auto resolution: what fits the client's picture, or on the Mac the display's pixels (below a notch)
+        if let mng = game.mng {
+            let height = stream?.clientHeight ?? screen.map { Int((($0.frame.height - $0.safeAreaInsets.top) * $0.backingScaleFactor).rounded()) }
+            if let height {
+                for (s, v) in GameSettingsStore(game: game).applyAutoResolution(height: height, ratio: mng.drawRatio(passed: env["TOTK_ASPECT"])) {
+                    log.info("\(game.name, privacy: .public): resolution \(s.env, privacy: .public) = \(v, privacy: .public), fits a \(height)-line picture")
+                }
             }
         }
         // automated tests only: a profile copy and no cloud sync, and the user's saves left alone
@@ -234,20 +246,30 @@ final class GameRunner {
         return session
     }
 
-    func stop(_ game: Game) {
+    /// Quits a game; `then` runs once its process is gone (the in-game menu and the exit shortcut bring the library back
+    /// then: before, macOS still had the game's full-screen Space to leave, and it went to another app's).
+    func stop(_ game: Game, then: (@MainActor () -> Void)? = nil) {
         if game.mng != nil, hostApp(for: game) == nil, sessions[game.id]?.pid == nil {
             ended(game)   // still moving saves: it does not start
+            then?()
             return
         }
         if let host = hostApp(for: game) {
+            if let then { whenGone[host.processIdentifier] = then }
             host.terminate()
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                 if let host = self?.hostApp(for: game), !host.isTerminated { host.forceTerminate() }
             }
         } else if let p = sessions[game.id]?.process, p.isRunning {
             p.terminate()
+            if let then { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { then() } } }
+        } else {
+            then?()
         }
     }
+
+    /// What runs when a game's process quits (stop's `then`), by its process id.
+    @ObservationIgnored private var whenGone: [pid_t: @MainActor () -> Void] = [:]
 
     func activate(_ game: Game) {
         hostApp(for: game)?.activate()

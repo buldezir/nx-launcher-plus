@@ -51,6 +51,18 @@ final class LocalControllers {
         didSet { UserDefaults.standard.set(swapFaceButtons, forKey: "controllers.swapFaceButtons") }
     }
     var faceButtons: FaceButtonLayout { swapFaceButtons ? .label : .position }
+    /// MacNativeGames games opened from Finder or the Dock get these controllers too, while NX Launcher+ runs: their own
+    /// DSU setting points at its DSU server (MacNativeBridgeFiles), which is up from the start, and the pads go to such
+    /// a game while it is in front. A start from NX Launcher+ gets them either way.
+    var bridgeOutside: Bool {
+        didSet {
+            guard bridgeOutside != oldValue else { return }
+            UserDefaults.standard.set(bridgeOutside, forKey: "controllers.bridgeOutside")
+            applyBridge()
+        }
+    }
+    /// The library's games, for their DSU settings (set by the app).
+    @ObservationIgnored var games: () -> [Game] = { [] }
     private(set) var pads: [LocalPad] = []
     /// The in-game menu is open: the game gets none of these pads meanwhile (the menu does).
     var menuOpen = false {
@@ -79,6 +91,7 @@ final class LocalControllers {
         backend = d.string(forKey: "controllers.backend").flatMap(ControllerBackend.init(rawValue:)) ?? .systemFlydigi
         // it was the stream's "Xbox / PlayStation face buttons" choice before it applied everywhere
         swapFaceButtons = d.object(forKey: "controllers.swapFaceButtons") as? Bool ?? (d.string(forKey: "stream.faceButtons") == "label")
+        bridgeOutside = d.object(forKey: "controllers.bridgeOutside") as? Bool ?? true
         hub.onPadsChanged = { [weak self] list in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.padsChanged(list) } }
         }
@@ -128,12 +141,31 @@ final class LocalControllers {
     func launchBridge(macNative: Bool) -> (nxRemote: Bool, dsu: String?)? {
         guard backend != .system else { return nil }
         guard macNative else { return (true, nil) }
+        return ensureDSU().map { (false, $0.endpoint) }
+    }
+
+    /// The DSU server MacNativeGames games started on the Mac read these controllers from: made when first needed, or
+    /// at once when games opened elsewhere get them too.
+    @discardableResult
+    private func ensureDSU() -> DSUServer? {
         if dsu == nil {
             do { dsu = try DSUServer(alwaysConnected: false) } catch {
                 log.error("local DSU server: \(error.localizedDescription, privacy: .public)")
             }
         }
-        return dsu.map { (false, $0.endpoint) }
+        return dsu
+    }
+
+    /// Points every MacNativeGames game's own DSU setting at this server while games opened elsewhere get these
+    /// controllers, and takes the setting away again when they do not (only where NX Launcher+ wrote it). The app calls
+    /// it when the library changes.
+    func keepBridgeFiles() {
+        guard started else { return }
+        let endpoint = backend != .system && bridgeOutside ? dsu?.endpoint : nil
+        for game in games() {
+            guard let mng = game.mng, mng.totkRuntime, mng.reads("dsu.txt") else { continue }
+            MacNativeBridgeFiles.keep(mng, endpoint: endpoint)
+        }
     }
 
     func setTrigger(_ t: OverlayTrigger) { hub.setTrigger(t) }
@@ -158,7 +190,18 @@ final class LocalControllers {
             }
         }
         refreshSystemPads()
+        applyBridge()
         log.info("controllers: \(self.backend.title, privacy: .public)")
+    }
+
+    private func applyBridge() {
+        guard started else { return }
+        if backend != .system, bridgeOutside { ensureDSU() }
+        keepBridgeFiles()
+        routeToGame()
+        if bridgeOutside, backend != .system, let dsu {
+            log.info("games opened elsewhere read these controllers from \(dsu.endpoint, privacy: .public)")
+        }
     }
 
     /// GameController's pads and their batteries, read again (the in-game menu shows them).
@@ -212,6 +255,16 @@ final class LocalControllers {
                 return
             }
         }
+        // a MacNativeGames game opened elsewhere, whose own DSU setting reads this server
+        if backend != .system, bridgeOutside, let dsu, let app = NSWorkspace.shared.frontmostApplication,
+           let mng = games().lazy.compactMap(\.mng).first(where: {
+               $0.bundleID == app.bundleIdentifier && app.executableURL?.lastPathComponent == $0.executable
+           }),
+           !runner.sessions.values.contains(where: { $0.game.bundleID == mng.bundleID }),
+           MacNativeBridgeFiles.points(mng, at: dsu.endpoint) {
+            hub.setGame(DSUInputSink(server: dsu, keyboardMouse: nil, faceButtons: layout), key: "dsu:\(dsu.endpoint):\(layout)")
+            return
+        }
         hub.setGame(nil, key: nil)
     }
 }
@@ -232,6 +285,8 @@ extension LocalPad {
 }
 
 extension LocalControllers {
+    static let bridgeNote = "MacNativeGames games opened from Finder or the Dock get these controllers too while NX Launcher+ runs: their own DSU setting points at it. A DSU setting you made in a game yourself stays."
+
     static let swapNote = "On: Xbox and PlayStation controllers press the Switch button their label names (A is A). Off: buttons keep the Switch's places (the bottom one is B). Nintendo controllers match their labels either way. Applies from a game's next start; a MacNativeGames game follows it while its own controller type is Auto."
 
     /// Settings' note under the choice: what it reads, and why SDL is not running.

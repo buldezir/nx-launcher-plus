@@ -21,7 +21,10 @@ final class GameDefaults {
 
     /// ENV → value. A missing key means each game's own default.
     private(set) var values: [String: String] {
-        didSet { UserDefaults.standard.set(values, forKey: Keys.launch) }
+        didSet {
+            UserDefaults.standard.set(values, forKey: Keys.launch)
+            for g in games() where g.mng != nil { applyFollowed(to: g) }
+        }
     }
 
     func value(_ env: String) -> String? { values[env] }
@@ -34,7 +37,9 @@ final class GameDefaults {
     /// The advanced ones are tuned and tested per game (present snapshots, the encode thread, …): one value for every
     /// game overrode those choices, and Tears of the Kingdom with Breath of the Wild's present snapshots and the encode
     /// thread on fell from 60 to 20 fps. A shared value saved for one of them earlier is ignored. A MacNativeGames game's
-    /// settings files are its own; its language (DM_LANG's codes, passed as TOTK_LANG) follows the shared one.
+    /// language (DM_LANG's codes, passed as TOTK_LANG) and display mode follow the shared ones, and so do the settings
+    /// files that say the same as a shared setting (GameSetting.follows: frame rate, rumble, console mode), written by
+    /// NX Launcher+ while the game has no choice of its own (applyFollowed).
     static func shares(_ s: GameSetting) -> Bool { s.basic && s.launchVariable != nil }
 
     /// Starts games with present snapshots off even when their tested default turns them on. Profiles turn them on
@@ -58,7 +63,22 @@ final class GameDefaults {
     /// this launcher's fix, else the game's tested default.
     func inherited(_ s: GameSetting) -> String {
         if Self.shares(s), let v = values[s.env], s.accepts(v) { return v }
+        if let v = followedValue(s) { return v }
         return fix(s) ?? s.defaultValue
+    }
+
+    /// A MacNativeGames settings file's word for the shared value it follows (nil: none set, or none it has).
+    func followedValue(_ s: GameSetting) -> String? {
+        guard let f = s.follows, let shared = values[f.env], let v = f.values[shared], s.accepts(v) else { return nil }
+        return v
+    }
+
+    /// Writes the shared values into a MacNativeGames game's settings files that follow them, where the game has no
+    /// choice of its own: it reads only its files, also when started from Finder.
+    func applyFollowed(to game: Game) {
+        guard let mng = game.mng, mng.totkRuntime else { return }
+        let store = GameSettingsStore(game: game)
+        for s in GameSetting.load(for: game) where s.follows != nil { store.follow(s, wanted: followedValue(s)) }
     }
 
     /// Whether any shared value is in use.
@@ -200,7 +220,7 @@ final class GameDefaults {
     /// `previous` is what this launcher chose before: a folder it set is removed when its choice becomes "untouched".
     func apply(to game: Game, previous: CloudMode? = nil) {
         if let mng = game.mng {
-            if mng.totkRuntime { applyMacNativeSync(including: game, previous: previous) }
+            if mng.totkRuntime { applyMacNativeSync(including: game, previous: previous); applyFollowed(to: game) }
             return
         }
         guard let prefs = UserDefaults(suiteName: game.bundleID) else { return }
