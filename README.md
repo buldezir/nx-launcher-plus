@@ -46,9 +46,14 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      and gyro, with the face-button setting below. With SDL, pads macOS reads too (Xbox, DualSense, …) only
      drive the launcher, since games read them themselves. A Flydigi controller sends its input only with "Allow
      third-party apps to take over mappings" on in Flydigi Space Station; Settings says so when it is off. While NX
-     Launcher+ holds a Flydigi controller its XInput side is quiet; quitting the app lets it go. Rumble does not reach these
-     controllers yet: games get no way to send it back (DSU has none in MacNativeGames, "DSU rumble extensions are not
-     implemented", and its rumble profiles cannot write Flydigi's command bytes; NXRemote carries input only).
+     Launcher+ holds a Flydigi controller its XInput side is quiet; quitting the app lets it go. **Rumble**: an nxnative
+     game's reaches them. NXRemote takes the rumble of the players these controllers drive through nxnative's haptics sink
+     (`dm_haptics_apple_set_sink`, made for its own Switch 2 and HID pads), mixed into a strong and a weak motor as
+     nxnative mixes it for two-motor controllers, with the game's Rumble strength, and silence when the game loses
+     focus; NX Launcher+ plays it on the controller, Flydigi's motors through its vendor protocol (as SDL drives them) or
+     SDL's rumble, while that game gets the controllers. A player another controller rumbles for is left to it. A
+     MacNativeGames game's rumble does not reach them yet: DSU has none in MacNativeGames ("DSU rumble extensions are not
+     implemented"), and its rumble profiles cannot write Flydigi's command bytes.
    - **Swap A/B and X/Y in games** (Settings → Controllers, off by default): Switch games expect Nintendo's layout, so
      by default an Xbox or PlayStation controller plays by position (the bottom button is Switch B, the right one
      Switch A). Turned on, every such controller presses the Switch button its label names, on every path into a game:
@@ -247,7 +252,8 @@ Host identity, uniqueid, paired clients and save backups are stored in `~/Librar
 ## Not implemented yet
 
 - HDR, AV1 and surround sound. Clients get SDR HEVC/H.264 and stereo.
-- Rumble back to the client. nxnative exports no rumble hook.
+- Rumble back to the client. nxnative's haptics sink, which brings an nxnative game's rumble to the Mac's SDL and Flydigi
+  controllers, could carry it; the stream does not send it yet.
 - Reference frame invalidation. Lost packets beyond FEC lead to an IDR request.
 - Controllers on the **Desktop** entry. That would need a virtual HID device, and the entitlement for it is not
   available to ad-hoc apps. Keyboard and mouse work.

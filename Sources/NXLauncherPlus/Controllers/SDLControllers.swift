@@ -41,6 +41,14 @@ final class SDLControllers {
         SDL_Quit()
     }
 
+    /// A game's rumble for controller `id`: its strong (low frequency) and weak (high frequency) motor, 0...1. SDL stops it
+    /// after a second unless it is said again (the game's NXRemote repeats a held one).
+    func rumble(_ id: UInt64, strong: Float, weak: Float) {
+        guard let p = open.values.first(where: { $0.id == id }) else { return }
+        func level(_ x: Float) -> UInt16 { x.isFinite ? UInt16(clamping: Int((min(1, max(0, x)) * 65535).rounded())) : 0 }
+        _ = SDL_RumbleGamepad(p.pad, level(strong), level(weak), 1000)
+    }
+
     private func poll() {
         var e = SDL_Event()
         while SDL_PollEvent(&e) {

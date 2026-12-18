@@ -107,6 +107,7 @@ final class AppModel {
         hotKey.onPress = { [unowned self] in exitFrontGame(from: "keyboard") }
         runner.localBridge = { [unowned self] macNative in controllers.launchBridge(macNative: macNative) }
         runner.faceButtons = { [unowned self] in controllers.faceButtons }
+        runner.onRumble = { [unowned self] game, player, strong, weak in controllers.gameRumble(game, player: player, strong: strong, weak: weak) }
         runner.preferredDisplay = { LauncherDisplay.preferredDisplay }
         runner.libraryFolders = { [library] in library.folders.filter { library.isAvailable($0) } }
         observeExitCombos()

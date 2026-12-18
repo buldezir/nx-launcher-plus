@@ -18,6 +18,8 @@ enum Flydigi {
     static let cmdStatus: UInt8 = 0x10
     static let cmdStatusChanged: UInt8 = 0x11
     static let cmdAcquire: UInt8 = 0x1C
+    /// Rumble: `12 06 <strong> <weak> <left trigger> <right trigger>`, each 0-255 (SDL_hidapi_flydigi.c SendRumbleV2).
+    static let cmdHaptic: UInt8 = 0x12
     static let cmdInput: UInt8 = 0xEF
 
     static func modelName(_ id: Int) -> String? {
@@ -114,6 +116,13 @@ final class FlydigiControllers: @unchecked Sendable {
         self.runLoop = nil
     }
 
+    /// A game's rumble for controller `id`: its strong (left, low) and weak (right, high) motor, 0...1.
+    func rumble(_ id: UInt64, strong: Float, weak: Float) {
+        guard let runLoop else { return }
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) { [self] in devices[id]?.rumble(strong, weak) }
+        CFRunLoopWakeUp(runLoop)
+    }
+
     private func run(_ ready: DispatchSemaphore) {
         runLoop = CFRunLoopGetCurrent()
         let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -169,6 +178,8 @@ private final class FlydigiDevice {
     private var nextHeartbeat = Date.distantPast
     private var nextReacquire = Date.distantPast
     private var nextStatus = Date.distantPast
+    private var motors: (strong: UInt8, weak: UInt8) = (0, 0)
+    private var motorsAt = Date.distantPast
 
     static let lockedNote = "Locked: turn on “Allow third-party apps to take over mappings” in Flydigi Space Station."
     static let silentNote = "No input: is the controller on?"
@@ -203,6 +214,7 @@ private final class FlydigiDevice {
     }
 
     func close(release: Bool) {
+        if motors != (0, 0) { motors = (0, 0); sendMotors() }
         if release { acquire(false) }
         IOHIDDeviceRegisterInputReportCallback(device, buffer, 64, nil, nil)
     }
@@ -212,6 +224,11 @@ private final class FlydigiDevice {
     /// on in Space Station takes effect at once.
     func tick() {
         let now = Date()
+        // a rumble said again while it lasts (the game's NXRemote repeats a held one); one not heard of for a second stops
+        if motors != (0, 0) {
+            if now.timeIntervalSince(motorsAt) > 1 { motors = (0, 0) }
+            sendMotors()
+        }
         if now >= nextHeartbeat {
             acquire(true)
             send([Flydigi.cmdInfo, 2, 0])
@@ -237,6 +254,15 @@ private final class FlydigiDevice {
             if !streaming { hub.state(id, LocalPadState()) }   // a controller switched off lets go of everything
         }
     }
+
+    func rumble(_ strong: Float, _ weak: Float) {
+        func level(_ x: Float) -> UInt8 { x.isFinite ? UInt8(clamping: Int((min(1, max(0, x)) * 255).rounded())) : 0 }
+        let m = (strong: level(strong), weak: level(weak))
+        motorsAt = Date()
+        if m != motors { motors = m; sendMotors() }
+    }
+
+    private func sendMotors() { send([Flydigi.cmdHaptic, 6, motors.strong, motors.weak, 0, 0]) }
 
     private func acquire(_ on: Bool) {
         send([Flydigi.cmdAcquire, 23, on ? 1 : 0] + Array("NXLauncherPlus".utf8))

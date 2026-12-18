@@ -190,6 +190,9 @@ final class LocalControllerHub: @unchecked Sendable {
         return (0...).first { !taken.contains($0) }!
     }
 
+    /// The controller playing game player `player` (a game's rumble goes back to it).
+    func pad(forGamePlayer player: Int) -> UInt64? { lock.withLock { gameSlot.first { $0.value == player }?.key } }
+
     private static func mask(_ slots: [UInt64: Int]) -> Int { slots.values.reduce(0) { $0 | (1 << $1) } }
 
     private static func info(_ pad: LocalPad, index: Int) -> ControllerInfo {

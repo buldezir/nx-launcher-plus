@@ -30,6 +30,8 @@ final class GameRunner {
         var dsu: String? = nil
         /// Started from a stream: its input comes from the client.
         var streamed = false
+        /// An nxnative game played on the Mac: its rumble for the launcher's pads, back from NXRemote.
+        var rumble: GameRumbleReceiver? = nil
         let started = Date()
         let token = UUID()
         var id: String { game.id }
@@ -53,6 +55,8 @@ final class GameRunner {
     /// macOS shows its first-launch "Verifying…" window while a game starts.
     private(set) var verifying = false
     @ObservationIgnored var onExit: ((Game) -> Void)?
+    /// An nxnative game's rumble for a player the launcher's pads drive (player, strong, weak; LocalControllers plays it).
+    @ObservationIgnored var onRumble: ((Game, Int, Float, Float) -> Void)?
     /// Set by the app (LocalControllers): the input bridges a game started on the Mac gets, for controllers that
     /// macOS does not show it (SDL, Flydigi). The argument says whether it is a MacNativeGames game.
     @ObservationIgnored var localBridge: ((Bool) -> (nxRemote: Bool, dsu: String?)?)?
@@ -114,6 +118,7 @@ final class GameRunner {
         }
         defaults.apply(to: game)
         var socketPath: String?
+        var rumble: GameRumbleReceiver?
         if let stream {
             let path = Self.remoteSocketPath(for: game)
             socketPath = path
@@ -136,6 +141,11 @@ final class GameRunner {
             socketPath = path
             env["NXL_REMOTE_SOCK"] = path
             env["DYLD_INSERT_LIBRARIES"] = dylib.path
+            // and gives their rumble back (nxnative's haptics sink), for the pad playing each player
+            rumble = GameRumbleReceiver(path: path + ".rumble") { [weak self] player, strong, weak in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.onRumble?(game, player, strong, weak) } }
+            }
+            if let rumble { env["NXL_RUMBLE_SOCK"] = rumble.path } else { log.error("rumble socket did not open: no rumble") }
         }
         // the Mac's own Xbox / PlayStation controllers by label: dmhost has no setting for it, NXRemote swaps them
         if faceButtons() == .label {
@@ -150,8 +160,9 @@ final class GameRunner {
         p.terminationHandler = { [weak self] _ in
             Task { @MainActor in self?.ended(game) }
         }
-        try p.run()
-        let s = Session(game: game, process: p, remoteSocket: socketPath, screen: stream?.screen, streamed: stream != nil)
+        do { try p.run() } catch { rumble?.stop(); throw error }
+        var s = Session(game: game, process: p, remoteSocket: socketPath, screen: stream?.screen, streamed: stream != nil)
+        s.rumble = rumble
         sessions[game.id] = s
         history.started(game)
         watchStart(game, background: stream?.screen != nil, display: display)
@@ -412,6 +423,7 @@ final class GameRunner {
         guard let s = sessions.removeValue(forKey: game.id) else { return }
         history.ended(game, after: Date().timeIntervalSince(s.started))
         if let sock = s.remoteSocket { unlink(sock) }
+        s.rumble?.stop()
         log.info("\(game.name, privacy: .public) exited (\(s.process.map { "\($0.terminationStatus)" } ?? "app", privacy: .public))")
         onExit?(game)
     }

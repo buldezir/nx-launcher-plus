@@ -85,6 +85,11 @@ final class LocalControllers {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var started = false
     @ObservationIgnored private var batteryTimer: Timer?
+    /// The game that gets these pads through NXRemote, whose rumble they play; another one (or none) stops it.
+    @ObservationIgnored private var rumbleGame: String? {
+        didSet { if rumbleGame != oldValue { stopRumble() } }
+    }
+    @ObservationIgnored private var rumbling: Set<UInt64> = []
 
     init() {
         let d = UserDefaults.standard
@@ -132,6 +137,7 @@ final class LocalControllers {
 
     /// The app quits: Flydigi controllers are let go, so their XInput side works again.
     func stop() {
+        stopRumble()
         flydigi?.stop(); flydigi = nil
         sdl?.stop(); sdl = nil
     }
@@ -169,6 +175,23 @@ final class LocalControllers {
     }
 
     func setTrigger(_ t: OverlayTrigger) { hub.setTrigger(t) }
+
+    /// An nxnative game's rumble for its player `player` (GameRunner, from NXRemote): the pad playing it plays it, while
+    /// that game is the one getting these pads.
+    func gameRumble(_ game: Game, player: Int, strong: Float, weak: Float) {
+        guard rumbleGame == game.id, let id = hub.pad(forGamePlayer: player) else { return }
+        if strong > 0 || weak > 0 { rumbling.insert(id) } else { rumbling.remove(id) }
+        flydigi?.rumble(id, strong: strong, weak: weak)
+        sdl?.rumble(id, strong: strong, weak: weak)
+    }
+
+    private func stopRumble() {
+        for id in rumbling {
+            flydigi?.rumble(id, strong: 0, weak: 0)
+            sdl?.rumble(id, strong: 0, weak: 0)
+        }
+        rumbling.removeAll()
+    }
 
     // MARK: -
 
@@ -241,15 +264,17 @@ final class LocalControllers {
 
     /// The game in front gets the pads, if it was started on the Mac with an input bridge.
     private func routeToGame() {
-        guard let runner, !menuOpen else { hub.setGame(nil, key: nil); return }
+        guard let runner, !menuOpen else { hub.setGame(nil, key: nil); rumbleGame = nil; return }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let layout = faceButtons
         for s in runner.sessions.values where !s.streamed {
             guard let host = runner.hostApp(for: s.game), host.processIdentifier == front else { continue }
             if let sock = s.remoteSocket {
                 hub.setGame(GameInputSink(socketPath: sock, faceButtons: layout), key: "nx:\(sock):\(layout)")
+                rumbleGame = s.rumble != nil ? s.game.id : nil
                 return
             }
+            rumbleGame = nil
             if let endpoint = s.dsu, let dsu, dsu.endpoint == endpoint {
                 hub.setGame(DSUInputSink(server: dsu, keyboardMouse: nil, faceButtons: layout), key: "dsu:\(endpoint):\(layout)")
                 return
@@ -263,9 +288,11 @@ final class LocalControllers {
            !runner.sessions.values.contains(where: { $0.game.bundleID == mng.bundleID }),
            MacNativeBridgeFiles.points(mng, at: dsu.endpoint) {
             hub.setGame(DSUInputSink(server: dsu, keyboardMouse: nil, faceButtons: layout), key: "dsu:\(dsu.endpoint):\(layout)")
+            rumbleGame = nil
             return
         }
         hub.setGame(nil, key: nil)
+        rumbleGame = nil
     }
 }
 
