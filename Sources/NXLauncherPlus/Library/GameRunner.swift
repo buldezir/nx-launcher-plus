@@ -60,6 +60,8 @@ final class GameRunner {
     @ObservationIgnored var faceButtons: () -> FaceButtonLayout = { .position }
     /// Set by the app: the display a game played on the Mac opens on (the library's, with more than one display).
     @ObservationIgnored var preferredDisplay: (() -> CGDirectDisplayID?)?
+    /// Set by the app: the library folders that are there now (a game's old saves may be in any of them).
+    @ObservationIgnored var libraryFolders: () -> [URL] = { [] }
     @ObservationIgnored private let defaults: GameDefaults
     @ObservationIgnored private let history: PlayHistory
 
@@ -203,7 +205,7 @@ final class GameRunner {
         let sync: Bool, cloud: String?
         if case .on(let folder) = defaults.cloudMode(for: game) { sync = true; cloud = folder }
         else { sync = false; cloud = defaults.cloudFolder.isEmpty ? nil : defaults.cloudFolder }
-        let library = game.libraryFolder
+        let libraries = [game.libraryFolder] + libraryFolders().filter { $0.standardizedFileURL != game.libraryFolder.standardizedFileURL }
         let session = Session(game: game, process: nil, remoteSocket: nil, screen: stream?.screen, dsu: dsu, streamed: stream != nil)
         sessions[game.id] = session
         history.started(game)
@@ -212,7 +214,7 @@ final class GameRunner {
         Task { @MainActor in
             if let mng = game.mng { await Task.detached { mng.declineShaderContributionIfUnasked() }.value }
             let note = test.isEmpty ? await Task.detached(priority: .userInitiated) {
-                MacNativeSaves.prepare(game: game, sync: sync, cloud: cloud, library: library)
+                MacNativeSaves.prepare(game: game, sync: sync, cloud: cloud, libraries: libraries)
             }.value : "test environment, saves left alone"
             if let note { log.info("\(game.name, privacy: .public) saves: \(note, privacy: .public)") }
             guard sessions[game.id]?.token == session.token else { return }   // stopped meanwhile

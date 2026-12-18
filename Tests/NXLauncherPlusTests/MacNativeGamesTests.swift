@@ -151,12 +151,12 @@ func savedHashMatchesTheGames() throws {
                                            format: .xml, options: 0).write(to: current.appendingPathComponent("sync.plist"))
     }
     defer { try? FileManager.default.removeItem(at: mng.dataFolder) }
-    let note = MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, library: game.libraryFolder)
+    let note = MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, libraries: [game.libraryFolder])
     #expect(note?.contains(newest) == true)
     #expect(FileManager.default.fileExists(atPath: mng.profile.appendingPathComponent("save/\(newest)").path))
     #expect(MacNativeGame.userInForce(profile: mng.profile) == newest)
     // nothing more to do at the next start
-    #expect(MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, library: game.libraryFolder) == nil)
+    #expect(MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, libraries: [game.libraryFolder]) == nil)
 }
 
 @Test func oldCloudSaveMovesToTheSyncFolder() throws {
@@ -166,7 +166,7 @@ func savedHashMatchesTheGames() throws {
     try writeDMSync(oldSave, to: sync.appendingPathComponent("0100000000000A02/save.dmsync"), title: "0100000000000A02")
     defer { try? FileManager.default.removeItem(at: mng.dataFolder) }
 
-    let note = MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, library: game.libraryFolder)
+    let note = MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, libraries: [game.libraryFolder])
     #expect(note?.hasPrefix("moved") == true)
     let user = try #require(MacNativeGame.userInForce(profile: mng.profile))
     let current = sync.appendingPathComponent("\(mng.cloudName)/Users/\(user)/Saves/current")
@@ -180,7 +180,7 @@ func savedHashMatchesTheGames() throws {
     #expect(state["hash"] as? String == meta.hash && (state["gen"] as? NSNumber)?.intValue == 1)
     #expect(MacNativeSaves.syncedSave(folder: sync.path, game: mng) == current.appendingPathComponent("sync.plist"))
     // a save already in the folder is never replaced
-    #expect(MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, library: game.libraryFolder) == nil)
+    #expect(MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, libraries: [game.libraryFolder]) == nil)
 }
 
 @Test func playedProfileKeepsItsSaveAndTheFolderGetsTheOldOne() throws {
@@ -195,7 +195,7 @@ func savedHashMatchesTheGames() throws {
     try "*\(user)\tLocal\n".write(to: mng.profile.appendingPathComponent("users.txt"), atomically: true, encoding: .utf8)
     defer { try? FileManager.default.removeItem(at: mng.dataFolder) }
 
-    _ = MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, library: game.libraryFolder)
+    _ = MacNativeSaves.prepare(game: game, sync: true, cloud: sync.path, libraries: [game.libraryFolder])
     #expect(try Data(contentsOf: area.appendingPathComponent("option.sav")) == Data("played here".utf8))
     #expect(MacNativeSaves.syncMeta(sync.appendingPathComponent("\(mng.cloudName)/Users/\(user)/Saves/current")) != nil)
     #expect(!FileManager.default.fileExists(atPath: mng.profile.appendingPathComponent("cloud-sync").path))   // the game compares
@@ -210,7 +210,7 @@ func savedHashMatchesTheGames() throws {
     try Data("old".utf8).write(to: old.appendingPathComponent("progress.sav"))
     defer { try? FileManager.default.removeItem(at: mng.dataFolder) }
 
-    let note = MacNativeSaves.prepare(game: game, sync: false, cloud: nil, library: library)
+    let note = MacNativeSaves.prepare(game: game, sync: false, cloud: nil, libraries: [library])
     #expect(note?.hasPrefix("copied") == true)
     let user = try #require(MacNativeGame.userInForce(profile: mng.profile))
     #expect(try Data(contentsOf: mng.profile.appendingPathComponent("save/\(user)/slot_00/progress.sav")) == Data("old".utf8))
@@ -325,7 +325,7 @@ func packedSaveIsTheSyncedOne() throws {
     try writeDMSync(oldSave, to: cloud.appendingPathComponent("0100000000000A05/save.dmsync"), title: "0100000000000A05")
     defer { try? FileManager.default.removeItem(at: mng.dataFolder) }
 
-    let note = MacNativeSaves.prepare(game: game, sync: false, cloud: cloud.path, library: game.libraryFolder)
+    let note = MacNativeSaves.prepare(game: game, sync: false, cloud: cloud.path, libraries: [game.libraryFolder])
     #expect(note?.contains("generation 7") == true)
     #expect(MacNativeGame.userInForce(profile: mng.profile) == id)
     let area = mng.profile.appendingPathComponent("save/\(id)")
@@ -345,7 +345,7 @@ func realCloudFolderDryRun() throws {
     print("game \(game.name) [\(game.id)] data \(mng.dataFolder.path) cloud name \(mng.cloudName)")
     for sync in [true, false] {
         try? FileManager.default.removeItem(at: mng.dataFolder)
-        let note = MacNativeSaves.prepare(game: game, sync: sync, cloud: cloud, library: game.libraryFolder)
+        let note = MacNativeSaves.prepare(game: game, sync: sync, cloud: cloud, libraries: [game.libraryFolder])
         let user = MacNativeGame.userInForce(profile: mng.profile) ?? "-"
         let area = mng.profile.appendingPathComponent("save/\(user)")
         print("sync=\(sync): \(note ?? "nothing to do") · user \(user) · \(SaveFolder.files(area).count) files, hash \(SaveFolder.hash(area).prefix(12))")

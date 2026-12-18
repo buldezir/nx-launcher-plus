@@ -79,6 +79,9 @@ struct LibraryView: View {
         .onReceive(NotificationCenter.default.publisher(for: .showBigSettings)) { _ in
             if settingsModel == nil { openAppSettings() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .showGameSaves)) { n in
+            if let game = library.games.first(where: { $0.id == n.object as? String }) { openSaves(game) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { n in
             if (n.object as? NSWindow) == LibraryWindow.find() { isFullScreen = true }
         }
@@ -113,15 +116,7 @@ struct LibraryView: View {
                          prominent: true) { play(game) }]
         if running { list.append(HeroAction(id: "quit", title: "Quit Game", symbol: "stop.fill") { runner.stop(game) }) }
         list.append(HeroAction(id: "settings", title: "Settings", symbol: "slider.horizontal.3") { openSettings(game) })
-        let saves = game.saveFolder
-        if FileManager.default.fileExists(atPath: saves.path) {
-            list.append(HeroAction(id: "saves", title: "Saves", symbol: "externaldrive.fill") { NSWorkspace.shared.open(saves) })
-        } else if let cloud = cloudSave(game) {
-            // not played here yet: the cloud's save comes in at the first start; show where it is
-            list.append(HeroAction(id: "saves", title: "Cloud Save", symbol: "icloud.fill") {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: cloud.path)])
-            })
-        }
+        list.append(HeroAction(id: "saves", title: "Saves", symbol: "externaldrive.fill") { openSaves(game) })
         return list
     }
 
@@ -203,7 +198,7 @@ struct LibraryView: View {
 
     /// "Cloud save · Nov 6, 01:39" (or "downloading"), "Cloud saves" when it syncs but nothing is there yet.
     private func cloudItem(_ game: Game) -> (String, String)? {
-        guard case .on = defaults.cloudMode(for: game) else { return nil }
+        guard case .on = defaults.cloudMode(for: game), game.mng?.fixedSaveFolder == nil else { return nil }
         guard let save = cloudSave(game) else { return ("icloud", "Cloud saves") }
         if save.inCloud { return ("icloud.and.arrow.down", "Cloud save · downloading") }
         let when = save.date.map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
@@ -281,6 +276,7 @@ struct LibraryView: View {
                 }
             }
         }
+        Button("Saves…") { openSaves(game) }
         Button("Open Saves Folder") { NSWorkspace.shared.open(game.saveFolder) }
             .disabled(!FileManager.default.fileExists(atPath: game.saveFolder.path))
         Button("Open Log") { NSWorkspace.shared.open(game.logFile) }
@@ -420,6 +416,11 @@ struct LibraryView: View {
 
     private func openSettings(_ game: Game) {
         present(BigSettingsModel(page: GameSettingsPage(game: game, defaults: defaults)))
+    }
+
+    /// Where the game's saves are, and copies between them.
+    private func openSaves(_ game: Game) {
+        present(BigSettingsModel(page: GameSavesPage(game: game, library: library, runner: runner, defaults: defaults)))
     }
 
     /// NX Launcher+'s settings on the big screen (Menu/Start, the gear, ⌘, while the library is in front).

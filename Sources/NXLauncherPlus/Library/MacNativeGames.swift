@@ -23,12 +23,18 @@ struct MacNativeGame: Hashable, Sendable {
     /// The folder NX2Apple built the app in (Info.plist MNGWorkFolder, `<library>/<TITLE ID>_build`), which keeps the
     /// game's resolution overlays.
     let workFolder: String?
+    /// Where the game keeps its save instead of its profile: NX2Apple's shared-save builds (Info.plist MNGSharedSave) set
+    /// `DM_SAVE` in the app's LSEnvironment, `<NX2Apple folder>/save/<TITLE ID>`. The game then plays as one fixed user
+    /// and does not sync (its log: "external DM_SAVE mode", "[cloud-save] off: save path does not identify a user").
+    let fixedSaveFolder: URL?
 
     static let launcherBundleID = "org.macnativegames.launcher"   // the MNG Launcher app itself, not a game
 
     /// The game's data folder, profile and log (games/totk/app/launcher.m).
     var dataFolder: URL { Self.root.appendingPathComponent(executable) }
     var profile: URL { dataFolder.appendingPathComponent("profile") }
+    /// Whether the game's own save sync can run: not with a fixed save folder.
+    var syncsSaves: Bool { totkRuntime && fixedSaveFolder == nil }
     var logFile: URL {
         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/MacNativeGames/\(executable.lowercased()).log")
     }
@@ -50,6 +56,8 @@ struct MacNativeGame: Hashable, Sendable {
         titleID = Self.titleID(plist: plist, executable: exe)
         contributionFolder = plist["MNGContributionFolder"] as? String
         workFolder = plist["MNGWorkFolder"] as? String
+        let dmSave = (plist["LSEnvironment"] as? [String: Any])?["DM_SAVE"] as? String
+        fixedSaveFolder = dmSave.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
         cloudName = Self.cloudNames[exe] ?? (plist["CFBundleName"] as? String) ?? exe
     }
 
@@ -253,11 +261,14 @@ enum MacNativeSettingFiles {
 /// - without sync, an empty save area gets the cloud folder's save (the new one, else the old `save.dmsync`), else the
 ///   old Mac one.
 /// A save already there, on either side, is never replaced: the game's own sync decides between them.
+/// A build with a fixed save folder (DM_SAVE) does not sync: an empty one gets the newest save of any other place.
 enum MacNativeSaves {
     /// `sync`: whether the game syncs through the cloud folder at this start. `cloud`: the launcher's cloud saves folder
-    /// (also when sync is off for this game: the old `save.dmsync` files are there). Returns what it did, for the log.
-    nonisolated static func prepare(game: Game, sync: Bool, cloud: String?, library: URL) -> String? {
+    /// (also when sync is off for this game: the old `save.dmsync` files are there). `libraries`: the library folders,
+    /// the game's own first (each keeps its own nxnative saves). Returns what it did, for the log.
+    nonisolated static func prepare(game: Game, sync: Bool, cloud: String?, libraries: [URL]) -> String? {
         guard let mng = game.mng, mng.totkRuntime else { return nil }
+        if let fixed = mng.fixedSaveFolder { return fill(fixed, game: game, cloud: cloud, libraries: libraries) }
         let fm = FileManager.default
         let profile = mng.profile
         let user = MacNativeGame.userInForce(profile: profile)
@@ -276,8 +287,12 @@ enum MacNativeSaves {
         let legacyPacked: URL? = mng.titleID.flatMap { titleID in
             cloud.map { URL(fileURLWithPath: GameDefaults.dmsyncFile(folder: $0, titleID: titleID)) }
         }.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
-        let legacyLocal: URL? = mng.titleID.map { library.appendingPathComponent("save/\($0)") }
-            .flatMap { SaveFolder.files($0).isEmpty ? nil : $0 }
+        // the newest nxnative save of the library folders (the game's own folder's when they are as new)
+        let legacyLocal: URL? = mng.titleID.flatMap { id in
+            libraries.map { $0.appendingPathComponent("save/\(id)") }
+                .map { ($0, SaveStore.measure($0)) }.filter { !$0.1.isEmpty }
+                .max { ($0.1.saved ?? .distantPast) < ($1.1.saved ?? .distantPast) }?.0
+        }
 
         if sync, let current {
             if fm.fileExists(atPath: current.path) { return nil }   // the game syncs it from here
@@ -323,6 +338,30 @@ enum MacNativeSaves {
             catch { return "could not copy \(old.path): \(error.localizedDescription)" }
         }
         return nil
+    }
+
+    /// A build that keeps its save in a fixed folder (DM_SAVE), before its first start: the newest save of the game's
+    /// other places (nxnative's in the library folders and the cloud folder, the MacNativeGames profile and synced save
+    /// of an earlier build) goes there. One already there stays.
+    nonisolated static func fill(_ fixed: URL, game: Game, cloud: String?, libraries: [URL]) -> String? {
+        guard SaveFolder.files(fixed).isEmpty else { return nil }
+        let places = SavePlaces.discover(SaveContext(titleID: game.id, builds: [game], libraries: libraries,
+                                                     cloudFolder: cloud, syncFolder: nil, backups: nil))
+        var best: (spot: SaveSpot, saved: Date)?
+        for spot in places.spots where !spot.isBackup && spot.location?.standardizedFileURL != fixed.standardizedFileURL {
+            let info = SaveStore.info(spot, wait: 15)
+            guard info.hasSave, let saved = info.saved else { continue }
+            if best == nil || saved > best!.saved { best = (spot, saved) }
+        }
+        guard let best, let from = best.spot.location else { return nil }
+        do {
+            let staged = try SaveStore.stage(best.spot, wait: 30)
+            defer { staged.remove() }
+            try SaveCopier.replaceFolder(fixed, with: staged.folder)
+            return "copied \(from.path) (saved \(best.saved)) to \(fixed.path), where this build keeps its save"
+        } catch {
+            return "could not copy \(from.path) to \(fixed.path): \(error.localizedDescription)"
+        }
     }
 
     /// The user whose save in the sync folder is newest (a complete sync.plist naming that user).
@@ -416,20 +455,37 @@ enum SaveFolder {
     /// Copies a save into the sync folder as `user`'s generation 1, under the writer's coordination (iCloud Drive's
     /// included), through a sibling folder, so the game never sees half of it. Fails when a save is there meanwhile.
     nonisolated static func upload(_ save: URL, to current: URL, user: String, hash: String, time: Double) throws {
+        try publish(save, to: current, user: user, generation: 1, hash: hash, time: time, replacing: false)
+    }
+
+    /// Puts a save in the sync folder as `user`'s generation `generation`, whole or not at all: under the writer's
+    /// coordination, through a sibling folder that takes the place of the one there. A device that synced an older
+    /// generation takes this one at its next start. `replacing: false` fails when a save is there meanwhile.
+    nonisolated static func publish(_ save: URL, to current: URL, user: String, generation: Int64, hash: String,
+                                    time: Double, replacing: Bool = true) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: current.deletingLastPathComponent(), withIntermediateDirectories: true)
         var coordination: NSError?, failure: Error?
         NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: current, options: .forReplacing, error: &coordination) { url in
             do {
-                guard !fm.fileExists(atPath: url.path) else { throw MigrationError("a save arrived in the sync folder meanwhile") }
-                let incoming = url.deletingLastPathComponent().appendingPathComponent("current.incoming-\(UUID().uuidString)")
+                let exists = fm.fileExists(atPath: url.path)
+                guard replacing || !exists else { throw MigrationError("a save arrived in the sync folder meanwhile") }
+                let parent = url.deletingLastPathComponent()
+                let incoming = parent.appendingPathComponent("current.incoming-\(UUID().uuidString)")
                 do {
                     try fm.copyItem(at: save, to: incoming)
-                    let meta: [String: Any] = ["uid": user, "gen": 1, "device": ProcessInfo.processInfo.hostName,
+                    let meta: [String: Any] = ["uid": user, "gen": generation, "device": ProcessInfo.processInfo.hostName,
                                                "time": time, "hash": hash]
                     try PropertyListSerialization.data(fromPropertyList: meta, format: .xml, options: 0)
                         .write(to: incoming.appendingPathComponent("sync.plist"), options: .atomic)
-                    try fm.moveItem(at: incoming, to: url)
+                    if exists {
+                        let outgoing = parent.appendingPathComponent("current.outgoing-\(UUID().uuidString)")
+                        try fm.moveItem(at: url, to: outgoing)
+                        do { try fm.moveItem(at: incoming, to: url) } catch { try? fm.moveItem(at: outgoing, to: url); throw error }
+                        try? fm.removeItem(at: outgoing)
+                    } else {
+                        try fm.moveItem(at: incoming, to: url)
+                    }
                 } catch { try? fm.removeItem(at: incoming); throw error }
             } catch { failure = error }
         }
@@ -440,9 +496,14 @@ enum SaveFolder {
     /// so the first start finds the two in step instead of comparing them.
     nonisolated static func fill(_ area: URL, from save: URL, profile: URL, user: String, hash: String) throws {
         try copyContents(of: save, into: area)
+        try recordSynced(profile: profile, user: user, generation: 1, hash: hash)
+    }
+
+    /// Records the user's save area as in step with the sync folder's generation `generation` (cloud_save.m's state).
+    nonisolated static func recordSynced(profile: URL, user: String, generation: Int64, hash: String) throws {
         let states = profile.appendingPathComponent("cloud-sync")
         try FileManager.default.createDirectory(at: states, withIntermediateDirectories: true)
-        try PropertyListSerialization.data(fromPropertyList: ["gen": 1, "hash": hash], format: .xml, options: 0)
+        try PropertyListSerialization.data(fromPropertyList: ["gen": generation, "hash": hash], format: .xml, options: 0)
             .write(to: states.appendingPathComponent("\(user).plist"), options: .atomic)
     }
 
@@ -534,6 +595,66 @@ enum DMSync {
             try? fm.removeItem(at: root)
             throw error
         }
+    }
+
+    /// Packs a save folder as `title`'s save.dmsync, as nxnative's ss_pack does: every folder and file under `save/`,
+    /// depth first in byte order of their names, folders before what they hold; "saved" is its newest file's date.
+    /// Finder's and iCloud's own files (dot files, "name 2.sav" conflict copies) and a sync.plist stay out.
+    /// Returns the file and its hash (what nxnative's `<TITLE ID>.sync` names as `base` when the two are in step).
+    nonisolated static func pack(_ folder: URL, title: String, device: String) throws -> (data: Data, hash: String) {
+        let fm = FileManager.default
+        var body = Data(), sha = SHA256()
+        var count: UInt32 = 0, files = 0
+        var saved: Int64 = 0
+        func le<T: FixedWidthInteger>(_ v: T) -> Data { withUnsafeBytes(of: v.littleEndian) { Data($0) } }
+        func add(_ path: String, type: UInt8, contents: Data, mtime: Int64) throws {
+            let p = Data(path.utf8)
+            guard p.count <= Int(UInt16.max) else { throw MigrationError("a path too long to pack: \(path)") }
+            let header = Data([type, 0]) + le(UInt16(p.count)) + le(UInt16(0)) + le(UInt16(0))
+                + le(UInt64(contents.count)) + le(mtime)
+            sha.update(data: header.prefix(16)); sha.update(data: p); sha.update(data: contents)
+            body += header; body += p; body += contents
+            count += 1
+        }
+        func walk(_ dir: URL, _ rel: String) throws {
+            let names = try fm.contentsOfDirectory(atPath: dir.path)
+                .filter { !$0.hasPrefix(".") && !SaveFolder.conflictCopy($0) && !(rel.isEmpty && $0 == "sync.plist") }
+                .sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }
+            for name in names {
+                let url = dir.appendingPathComponent(name)
+                let attrs = try fm.attributesOfItem(atPath: url.path)
+                let mtime = Int64(((attrs[.modificationDate] as? Date) ?? Date()).timeIntervalSince1970)
+                let path = "save/" + (rel.isEmpty ? name : rel + "/" + name)
+                switch attrs[.type] as? FileAttributeType {
+                case .typeDirectory?:
+                    try add(path, type: 1, contents: Data(), mtime: mtime)
+                    try walk(url, rel.isEmpty ? name : rel + "/" + name)
+                case .typeRegular?:
+                    try add(path, type: 2, contents: try Data(contentsOf: url), mtime: mtime)
+                    files += 1
+                    saved = max(saved, mtime)
+                default: continue   // links and the like are not part of a save
+                }
+            }
+        }
+        try walk(folder, "")
+        guard files > 0 else { throw MigrationError("an empty save") }
+        let hash = sha.finalize().prefix(16).map { String(format: "%02x", $0) }.joined()
+        func fixed(_ s: String, _ n: Int) -> Data { let d = Data(s.utf8.prefix(n - 1)); return d + Data(count: n - d.count) }
+        var data = Data("DMSYNC1\n".utf8) + le(UInt32(1)) + le(count) + Data(hash.utf8) + le(saved)
+        data += fixed(title, 24) + fixed(device, 64)
+        data += body + Data("DMSYNCE\n".utf8)
+        return (data, hash)
+    }
+
+    /// This Mac's model ("Mac16,8"), which nxnative writes as a packed save's device.
+    nonisolated static var thisDevice: String {
+        var size = 0
+        sysctlbyname("hw.model", nil, &size, nil, 0)
+        var buf = [CChar](repeating: 0, count: max(size, 1))
+        sysctlbyname("hw.model", &buf, &size, nil, 0)
+        let s = buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        return s.isEmpty ? "Mac" : s
     }
 
     private struct Reader {

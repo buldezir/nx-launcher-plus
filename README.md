@@ -59,7 +59,24 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
    options from its `dm/launcher.json` as a full-screen list made for a controller: ↑↓ pick, ←→ change, A cycles,
    Y returns a setting to the default, B closes. They are stored where `nxnative` reads them (`org.nxnative.<titleid>`
    defaults).
-   Right-click a tile for more: open saves, open log, show in Finder (and its other copies).
+   Right-click a tile for more: Saves, open saves folder, open log, show in Finder (and its other copies).
+   - **Saves** (the selected game's Saves button, right-click → Saves…, or Saves in its Settings) lists every place a
+     save of the game is, for both engines: nxnative's in each library folder (`<folder>/save/<TitleID>`) and in the
+     cloud folder (`<TitleID>/save.dmsync`), the MacNativeGames build's on this Mac (its profile's save area, or the
+     folder its app names with `DM_SAVE`) and in the cloud folder (`<game name>/Users/<user id>/Saves/current`), and
+     backups. Each shows when it was saved, its size, which places hold the same save, and which one the game plays
+     (the dot). A on a place lists where its save can go and what each copy would replace; A on one, then on Replace,
+     copies it:
+     - what the copy replaces is kept first in `~/Library/Application Support/NXLauncherPlus/Save Backups/<TitleID>/`
+       (the newest 10 of each game); nothing is replaced unless it is kept. Backups and nxnative's own
+       (`<TitleID>-backups`) are places to copy from too;
+     - a save written to nxnative's cloud file is packed as nxnative packs it (same hash, so nxnative takes it as its
+       own); one written to MacNativeGames' cloud folder is the next generation, so every device takes it at its next
+       start;
+     - when the game syncs (cloud saves on), a copy to the place it plays from goes to its synced place too, and is
+       recorded as in step there (nxnative's `<TitleID>.sync`, MacNativeGames' `cloud-sync/<user>.plist`), so the game
+       neither asks nor sends an older save back;
+     - while the game runs, nothing is copied.
    - **More than one library folder** (Library → Add Folder…, or Settings → General → Library Folders): games on an
      external drive next to the Mac's own. A folder on a drive that is not connected shows "Not connected" and its
      games come back when the drive does. A game still being copied shows once the copy is done (Finder sets the
@@ -67,7 +84,7 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
      in the folder higher in the list (↑ moves a folder up). With more than one folder the selected game shows which
      folder it is played from. An nxnative game keeps its saves and log in the folder it is played from
      (`<folder>/save/<TitleID>`), so two copies of it have saves of their own; a MacNativeGames game keeps them in its
-     profile, the same for every copy.
+     profile (or its `DM_SAVE` folder), the same for every copy.
    - **Settings → Defaults** sets the basic launch options for every game (frame rate, render scale, console mode,
      language, display mode, rumble). A game's own choice wins: in its Settings sheet a game-specific value is marked ⟲
      (click to go back to the default). Shared values reach a game through the launch environment, so they apply when
@@ -110,7 +127,13 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
        new profile takes the user whose save is newest in the cloud folder (so every Mac and iPhone plays as the same
        user); a user with no save there gets the old `<folder>/<TitleID>/save.dmsync` unpacked there as generation 1 (and
        in its own empty save area); without sync, an empty save area gets the cloud's save, else the old Mac one in
-       `<library>/save/<TitleID>`. A save already there, on either side, is never replaced: the game's sync decides.
+       `<library>/save/<TitleID>` (the newest of the library folders). A save already there, on either side, is never
+       replaced: the game's sync decides.
+     - **Builds with their own save folder.** NX2Apple's shared-save builds (Info.plist `MNGSharedSave`) set `DM_SAVE`
+       in the app (`~/NX2Apple/save/<TitleID>`): the game keeps its save there, plays as one fixed user and does not
+       sync. Before the first start an empty one gets the newest save of the game's other places (nxnative's in any
+       library folder or the cloud folder, an earlier build's profile or synced save). Saves copies it to the cloud and
+       back by hand.
      - Streaming such a game works for its picture and sound and the client's keyboard and mouse; remote controllers do
        not reach it yet (NXRemote feeds nxnative's `dmhost` only).
 2. **LAN streaming host** that speaks the Moonlight / GameStream protocol (as a Sunshine-class host), so
@@ -189,10 +212,10 @@ own exported `dm_pad_set_player` / `dm_pad_players` / `dm_motion_set` / `dm_touc
 Sources/
   NXLauncherPlus/
     App/            SwiftUI app, menu bar extra, AppModel
-    Library/        Game model, launcher.json settings, shared defaults and cloud saves, play history, library
-                    watcher, runner
-    UI/             Big-screen home, controller navigation, per-game settings sheet, Defaults settings, streaming
-                    panels, pairing prompt
+    Library/        Game model, launcher.json settings, shared defaults and cloud saves, save places and copies
+                    (SaveManager), play history, library watcher, runner
+    UI/             Big-screen home, controller navigation, per-game settings and saves pages, Defaults settings,
+                    streaming panels, pairing prompt
     Stream/
       Crypto/       host RSA identity and cert (openssl), DER/PEM, AES-ECB/CBC/GCM
       Net/          HTTP/1.1 + TLS server (Network.framework)
@@ -205,7 +228,7 @@ Sources/
   CNanors/          nanors Reed-Solomon (MIT), vendored
 ```
 
-Host identity, uniqueid and paired clients are stored in `~/Library/Application Support/NXLauncherPlus/`.
+Host identity, uniqueid, paired clients and save backups are stored in `~/Library/Application Support/NXLauncherPlus/`.
 
 ## Not implemented yet
 

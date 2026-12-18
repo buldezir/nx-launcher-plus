@@ -106,6 +106,7 @@ final class AppModel {
         runner.localBridge = { [unowned self] macNative in controllers.launchBridge(macNative: macNative) }
         runner.faceButtons = { [unowned self] in controllers.faceButtons }
         runner.preferredDisplay = { LauncherDisplay.preferredDisplay }
+        runner.libraryFolders = { [library] in library.folders.filter { library.isAvailable($0) } }
         observeExitCombos()
     }
 

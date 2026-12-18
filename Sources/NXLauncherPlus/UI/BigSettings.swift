@@ -25,6 +25,21 @@ protocol BigSettingsPage: AnyObject {
     var subtitle: String { get }
     var icon: NSImage { get }
     var rows: [BigRow] { get }
+    /// B / esc: a page with screens of its own steps back one (true), else the page closes.
+    func back() -> Bool
+    /// The row to focus after a change took the page to another screen, once.
+    func takeFocus() -> String?
+    /// What B / esc says.
+    var backTitle: String { get }
+    /// A line under the header, always shown (a row's detail shows only while it has the focus).
+    var note: String { get }
+}
+
+extension BigSettingsPage {
+    func back() -> Bool { false }
+    func takeFocus() -> String? { nil }
+    var backTitle: String { "Done" }
+    var note: String { "" }
 }
 
 /// Focus and input for a page: ↑↓ pick a row, ←→ change it, A cycles or runs it, Y back to the default, B/Menu close.
@@ -60,7 +75,8 @@ final class BigSettingsModel {
         case .right: change(r[i], 1)
         case .confirm: activate(r[i])
         case .tertiary: if let reset = r[i].reset { reset(); changed() }
-        case .back, .menu: onClose()
+        case .back: if page.back() { changed() } else { onClose() }
+        case .menu: onClose()
         default: break
         }
     }
@@ -81,6 +97,7 @@ final class BigSettingsModel {
 
     private func changed() {
         revision &+= 1
+        if let id = page.takeFocus() { focusID = id; return }
         // the focused row may have gone (advanced rows hidden): stay near it
         if !rows.contains(where: { $0.id == focusID }) { focusID = rows.last?.id }
     }
@@ -131,7 +148,7 @@ struct BigSettingsOverlay: View {
                                     Text(row.section).font(.system(size: 17 * s, weight: .bold)).foregroundStyle(.white.opacity(0.55))
                                         .padding(.top, 14 * s).padding(.leading, 6 * s)
                                 }
-                                RowView(model: model, row: row, focused: row.id == model.focusID, scale: s)
+                                RowView(model: model, row: row, focused: i == model.focus, scale: s)
                                     .id(row.id)
                             }
                         }
@@ -156,7 +173,7 @@ struct BigSettingsOverlay: View {
         let row = model.focusedRow
         var h: [HintBar.Hint] = [.init(action: .confirm, key: "return", title: row?.isAction == true ? "Select" : "Change")]
         if row?.reset != nil { h.append(.init(action: .tertiary, key: "⌫", title: "Use Default")) }
-        h.append(.init(action: .back, key: "esc", title: "Done"))
+        h.append(.init(action: .back, key: "esc", title: model.page.backTitle))
         return h
     }
 
@@ -168,6 +185,10 @@ struct BigSettingsOverlay: View {
             VStack(alignment: .leading, spacing: 4 * s) {
                 Text(model.page.title).font(.system(size: 30 * s, weight: .heavy)).lineLimit(1)
                 Text(model.page.subtitle).font(.system(size: 17 * s, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
+                if !model.page.note.isEmpty {
+                    Text(model.page.note).font(.system(size: 16 * s, weight: .medium)).foregroundStyle(.white.opacity(0.8))
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 6 * s)
+                }
             }
             Spacer()
         }

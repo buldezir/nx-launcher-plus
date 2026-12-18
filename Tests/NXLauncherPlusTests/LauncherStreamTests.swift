@@ -128,8 +128,8 @@ private final class Capture: InputSink, @unchecked Sendable {
     let defaults = GameDefaults()
     let m = BigSettingsModel(page: GameSettingsPage(game: game, defaults: defaults))
     func value(_ id: String) -> String? { m.rows.first { $0.id == id }?.value }
-    #expect(m.rows.map(\.id) == ["cloud", "DM_FULLSCREEN", "DM_RUMBLE_GAIN", "advanced"])
-    m.handle(.down)                     // Display mode
+    #expect(m.rows.map(\.id) == ["cloud", "saves", "DM_FULLSCREEN", "DM_RUMBLE_GAIN", "advanced"])
+    m.handle(.down); m.handle(.down)    // past Saves to Display mode
     m.handle(.right)
     #expect(value("DM_FULLSCREEN") == "Fullscreen")
     m.handle(.right)                    // already last: stays

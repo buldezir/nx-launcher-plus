@@ -38,8 +38,12 @@ struct Game: Identifiable, Hashable, Sendable {
     /// The library folder the app is in. Each folder has its own nxnative saves and logs: a copy of a game in another
     /// folder has its own.
     var libraryFolder: URL { bundleURL.deletingLastPathComponent() }
-    /// Where the game keeps its saves: nxnative's in its library folder, macnativegames' in its profile.
-    var saveFolder: URL { mng?.profile.appendingPathComponent("save") ?? libraryFolder.appendingPathComponent("save/\(id)") }
+    /// Where the game keeps its saves: nxnative's in its library folder, macnativegames' in its profile (one area per
+    /// user), or in the folder its app names (DM_SAVE).
+    var saveFolder: URL {
+        guard let mng else { return libraryFolder.appendingPathComponent("save/\(id)") }
+        return mng.fixedSaveFolder ?? mng.profile.appendingPathComponent("save")
+    }
     /// The game's log (a macnativegames game writes one only with its debug log on).
     var logFile: URL { mng?.logFile ?? libraryFolder.appendingPathComponent("log/\(id).log") }
 

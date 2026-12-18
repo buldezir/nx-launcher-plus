@@ -29,7 +29,9 @@ final class GameSettingsPage: BigSettingsPage {
     var icon: NSImage { GameIcons.icon(for: game) }
 
     var rows: [BigRow] {
-        var r: [BigRow] = [cloudRow]
+        var r: [BigRow] = [cloudRow, BigRow(id: "saves", section: "Saves", title: "Saves",
+                                            detail: "Where this game's saves are, nxnative's and MacNativeGames', on this Mac and in iCloud, and copies between them.",
+                                            action: { [game] in NotificationCenter.default.post(name: .showGameSaves, object: game.id) })]
         r += settings.filter { $0.basic || showAdvanced }.map(settingRow)
         if settings.contains(where: { !$0.basic }) {
             r.append(BigSettingsModel.toggle("advanced", section: "More", title: "Advanced settings", on: showAdvanced) { [unowned self] in
@@ -67,6 +69,9 @@ final class GameSettingsPage: BigSettingsPage {
     }
 
     private var cloudStatus: String {
+        if let fixed = game.mng?.fixedSaveFolder {
+            return "This build keeps its save in \(PathDisplay.display(fixed.path)), set in the app by NX2Apple, and does not sync it. Saves copies it to iCloud and back."
+        }
         switch defaults.cloudMode(for: game) {
         case .on(let folder):
             let file = GameDefaults.cloudSaveFile(folder: folder, game: game)
