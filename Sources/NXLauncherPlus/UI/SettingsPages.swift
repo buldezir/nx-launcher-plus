@@ -168,10 +168,16 @@ final class AppSettingsPage: BigSettingsPage {
         }
         r.append(BigSettingsModel.toggle("startFullScreen", section: section, title: "Open in full screen",
                                          on: d.bool(forKey: "ui.startFullScreen")) { d.set($0, forKey: "ui.startFullScreen") })
-        r.append(BigRow(id: "folder", section: section, title: "Library folder",
-                        value: PathDisplay.display(model.library.folder.path),
-                        detail: "Where NX2Apple builds Mac games. Choosing a folder needs the mouse.",
-                        action: { [model] in model.chooseLibraryFolder() }))
+        let library = model.library
+        for folder in library.folders {
+            let count = library.counts[folder.path]
+            r.append(BigRow(id: "folder.\(folder.path)", section: section, title: PathDisplay.display(folder.path),
+                            value: count.map { $0 == 1 ? "1 game" : "\($0) games" } ?? "Not connected",
+                            detail: "A game in more than one folder shows once: its newest version, else the one in the folder listed first. Remove or reorder folders in the Settings window."))
+        }
+        r.append(BigRow(id: "addFolder", section: section, title: "Add library folder",
+                        detail: "Another folder NX2Apple builds Mac games into, on this Mac or another drive. Choosing a folder needs the mouse.",
+                        action: { [model] in model.addLibraryFolders() }))
         return r
     }
 

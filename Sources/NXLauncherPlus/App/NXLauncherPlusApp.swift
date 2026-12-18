@@ -28,8 +28,14 @@ struct NXLauncherPlusApp: App {
             CommandGroup(replacing: .appSettings) { SettingsCommand() }
             CommandMenu("Library") {
                 Button("Reload") { model.library.reload() }.keyboardShortcut("r")
-                Button("Choose Folder…") { model.chooseLibraryFolder() }.keyboardShortcut("o")
-                Button("Show Folder in Finder") { NSWorkspace.shared.open(model.library.folder) }
+                Button("Add Folder…") { model.addLibraryFolders() }.keyboardShortcut("o")
+                Menu("Show Folder in Finder") {
+                    ForEach(model.library.folders, id: \.self) { folder in
+                        Button(PathDisplay.display(folder.path)) { NSWorkspace.shared.open(folder) }
+                            .disabled(!model.library.isAvailable(folder))
+                    }
+                }
+                .disabled(model.library.folders.isEmpty)
             }
         }
 
@@ -201,14 +207,15 @@ final class AppModel {
         if panel.runModal() == .OK, let url = panel.url { defaults.cloudFolder = url.path }
     }
 
-    func chooseLibraryFolder() {
+    func addLibraryFolders() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.directoryURL = library.folder
-        panel.prompt = "Use Folder"
-        panel.message = "Choose the folder NX2Apple builds Mac games into."
-        if panel.runModal() == .OK, let url = panel.url { library.folder = url }
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = library.folders.last { library.isAvailable($0) }?.deletingLastPathComponent()
+        panel.prompt = "Add Folder"
+        panel.message = "Choose a folder NX2Apple builds Mac games into, on this Mac or another drive."
+        if panel.runModal() == .OK { library.add(panel.urls) }
     }
 }
 

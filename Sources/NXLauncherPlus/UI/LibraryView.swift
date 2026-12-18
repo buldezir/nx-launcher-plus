@@ -113,7 +113,7 @@ struct LibraryView: View {
                          prominent: true) { play(game) }]
         if running { list.append(HeroAction(id: "quit", title: "Quit Game", symbol: "stop.fill") { runner.stop(game) }) }
         list.append(HeroAction(id: "settings", title: "Settings", symbol: "slider.horizontal.3") { openSettings(game) })
-        let saves = game.saveFolder(library: library.folder)
+        let saves = game.saveFolder
         if FileManager.default.fileExists(atPath: saves.path) {
             list.append(HeroAction(id: "saves", title: "Saves", symbol: "externaldrive.fill") { NSWorkspace.shared.open(saves) })
         } else if let cloud = cloudSave(game) {
@@ -180,6 +180,7 @@ struct LibraryView: View {
             history.playtimeText(game).map { ("hourglass", $0) },
             cloudItem(game),
             game.version.isEmpty ? nil : ("number", "v\(game.version)"),
+            library.folders.count > 1 ? ("folder.fill", PathDisplay.display(game.libraryFolder.path)) : nil,
         ].compactMap { $0 }
         HStack(spacing: 22 * s) {
             ForEach(items, id: \.1) { icon, text in
@@ -273,10 +274,17 @@ struct LibraryView: View {
         Button("Settings…") { openSettings(game) }
         Divider()
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([game.bundleURL]) }
-        Button("Open Saves Folder") { NSWorkspace.shared.open(game.saveFolder(library: library.folder)) }
-            .disabled(!FileManager.default.fileExists(atPath: game.saveFolder(library: library.folder).path))
-        Button("Open Log") { NSWorkspace.shared.open(game.logFile(library: library.folder)) }
-            .disabled(!FileManager.default.fileExists(atPath: game.logFile(library: library.folder).path))
+        if let others = library.otherCopies[game.id], !others.isEmpty {
+            Menu("Other Copies") {
+                ForEach(others, id: \.self) { url in
+                    Button(PathDisplay.display(url.path)) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+            }
+        }
+        Button("Open Saves Folder") { NSWorkspace.shared.open(game.saveFolder) }
+            .disabled(!FileManager.default.fileExists(atPath: game.saveFolder.path))
+        Button("Open Log") { NSWorkspace.shared.open(game.logFile) }
+            .disabled(!FileManager.default.fileExists(atPath: game.logFile.path))
         Divider()
         Button("Copy Title ID") {
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(game.id, forType: .string)
@@ -290,12 +298,22 @@ struct LibraryView: View {
             Spacer()
             Image(systemName: "gamecontroller").font(.system(size: 72 * s, weight: .light)).foregroundStyle(.white.opacity(0.6))
             Text("No Games").font(.system(size: 44 * s, weight: .heavy))
-            Text("Nothing built for the Mac in \((library.folder.path as NSString).abbreviatingWithTildeInPath).\nBuild a game with NX2Apple for “This Mac”, or choose its library folder.")
+            Text(emptyNote)
                 .font(.system(size: 18 * s)).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center)
-            HeroButton(title: "Choose Folder", symbol: "folder.fill", prominent: true, scale: s, focused: true) { model.chooseLibraryFolder() }
+            HeroButton(title: "Add Folder", symbol: "folder.fill.badge.plus", prominent: true, scale: s, focused: true) { model.addLibraryFolders() }
             Spacer()
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var emptyNote: String {
+        let folders = library.folders
+        guard !folders.isEmpty else { return "No library folder.\nAdd the folder NX2Apple builds Mac games into." }
+        let missing = folders.filter { !library.isAvailable($0) }
+        let names = folders.map { PathDisplay.display($0.path) }.formatted(.list(type: .or))
+        let note = missing.isEmpty ? "" : "\n" + missing.map { PathDisplay.display($0.path) }.formatted(.list(type: .and))
+            + (missing.count == 1 ? " is not there: is its drive connected?" : " are not there: are their drives connected?")
+        return "Nothing built for the Mac in \(names).\(note)\nBuild a game with NX2Apple for “This Mac”, or add its library folder."
     }
 
     // MARK: Input
@@ -325,7 +343,7 @@ struct LibraryView: View {
             withAnimation(.snappy(duration: 0.15)) { settingsModel.handle(action) }
             return
         }
-        guard let game = focused else { if action == .confirm { model.chooseLibraryFolder() }; return }
+        guard let game = focused else { if action == .confirm { model.addLibraryFolders() }; return }
         switch (zone, action) {
         case (.shelf, .left): move(-1)
         case (.shelf, .right): move(1)
@@ -490,6 +508,15 @@ private struct GameTile: View {
                         .overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 2))
                         .padding(size * 0.05)
                 }
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text(game.engine.title)
+                    .font(.system(size: max(9, size * 0.05), weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                    .padding(.horizontal, size * 0.035).padding(.vertical, size * 0.014)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .padding(size * 0.045)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: corner, style: .continuous)

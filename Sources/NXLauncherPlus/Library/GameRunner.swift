@@ -203,7 +203,7 @@ final class GameRunner {
         let sync: Bool, cloud: String?
         if case .on(let folder) = defaults.cloudMode(for: game) { sync = true; cloud = folder }
         else { sync = false; cloud = defaults.cloudFolder.isEmpty ? nil : defaults.cloudFolder }
-        let library = game.bundleURL.deletingLastPathComponent()
+        let library = game.libraryFolder
         let session = Session(game: game, process: nil, remoteSocket: nil, screen: stream?.screen, dsu: dsu, streamed: stream != nil)
         sessions[game.id] = session
         history.started(game)

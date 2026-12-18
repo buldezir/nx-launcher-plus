@@ -6,6 +6,8 @@ enum PathDisplay {
     static func display(_ path: String) -> String {
         let drive = GameDefaults.iCloudDrive.path
         if path.hasPrefix(drive) { return "iCloud Drive" + path.dropFirst(drive.count).replacingOccurrences(of: "/", with: " › ") }
+        // another drive: its name first ("ExtraStorage › NX2AppleGames")
+        if path.hasPrefix("/Volumes/") { return path.dropFirst("/Volumes/".count).split(separator: "/").joined(separator: " › ") }
         return (path as NSString).abbreviatingWithTildeInPath
     }
 }

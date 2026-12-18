@@ -160,13 +160,7 @@ private struct GeneralSettings: View {
     var body: some View {
         @Bindable var exits = exitsEnv
         Form {
-            LabeledContent("Library folder") {
-                HStack {
-                    Text((library.folder.path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
-                    Button("Change…") { model.chooseLibraryFolder() }
-                }
-            }
-            LabeledContent("Games found", value: "\(library.games.count)")
+            LibraryFolderSettings(library: library) { model.addLibraryFolders() }
             Toggle("Open the library in full screen", isOn: $startFullScreen)
             Section {
                 Picker("Open with", selection: $exits.trigger) {
@@ -186,6 +180,48 @@ private struct GeneralSettings: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
+    }
+}
+
+/// The library folders: add, remove, move up (the order picks between copies of one game).
+private struct LibraryFolderSettings: View {
+    let library: GameLibrary
+    let add: () -> Void
+
+    var body: some View {
+        Section {
+            ForEach(Array(library.folders.enumerated()), id: \.element) { i, folder in
+                HStack {
+                    Image(systemName: folder.path.hasPrefix("/Volumes/") ? "externaldrive" : "folder")
+                        .foregroundStyle(.secondary).frame(width: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(PathDisplay.display(folder.path)).lineLimit(1).truncationMode(.middle)
+                        Text(status(folder)).font(.caption)
+                            .foregroundStyle(library.isAvailable(folder) ? Color.secondary : Color.orange)
+                    }
+                    Spacer()
+                    Group {
+                        Button("Move Up", systemImage: "arrow.up") { library.move(fromOffsets: [i], toOffset: i - 1) }
+                            .disabled(i == 0)
+                        Button("Show in Finder", systemImage: "magnifyingglass") { NSWorkspace.shared.open(folder) }
+                            .disabled(!library.isAvailable(folder))
+                        Button("Remove", systemImage: "minus.circle") { library.remove(folder) }
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                }
+            }
+            Button("Add Folder…", action: add)
+        } header: {
+            Text("Library Folders")
+        } footer: {
+            Text("\(library.games.count) games. A game in more than one folder shows once: its newest version, else the copy in the folder higher in the list. An nxnative game keeps its saves in the folder it is played from.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func status(_ folder: URL) -> String {
+        guard let count = library.counts[folder.path] else { return "Not connected" }
+        return count == 1 ? "1 game" : "\(count) games"
     }
 }
 

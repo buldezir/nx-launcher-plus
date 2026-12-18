@@ -18,6 +18,14 @@ struct Game: Identifiable, Hashable, Sendable {
     enum Engine: Hashable, Sendable {
         case nxnative
         case macNativeGames(MacNativeGame)
+
+        /// The label on the game's tile.
+        var title: String {
+            switch self {
+            case .nxnative: "nxnative"
+            case .macNativeGames: "MacNativeGames"
+            }
+        }
     }
 
     var mng: MacNativeGame? { if case .macNativeGames(let m) = engine { m } else { nil } }
@@ -27,12 +35,13 @@ struct Game: Identifiable, Hashable, Sendable {
     var settingsSchemaURL: URL { bundleURL.appendingPathComponent("Contents/Resources/dm/launcher.json") }
     var iconURL: URL { bundleURL.appendingPathComponent("Contents/Resources/AppIcon.icns") }
 
-    /// Where the game keeps its saves: nxnative's in the NX2Apple library folder, macnativegames' in its profile.
-    func saveFolder(library: URL) -> URL {
-        mng?.profile.appendingPathComponent("save") ?? library.appendingPathComponent("save/\(id)")
-    }
+    /// The library folder the app is in. Each folder has its own nxnative saves and logs: a copy of a game in another
+    /// folder has its own.
+    var libraryFolder: URL { bundleURL.deletingLastPathComponent() }
+    /// Where the game keeps its saves: nxnative's in its library folder, macnativegames' in its profile.
+    var saveFolder: URL { mng?.profile.appendingPathComponent("save") ?? libraryFolder.appendingPathComponent("save/\(id)") }
     /// The game's log (a macnativegames game writes one only with its debug log on).
-    func logFile(library: URL) -> URL { mng?.logFile ?? library.appendingPathComponent("log/\(id).log") }
+    var logFile: URL { mng?.logFile ?? libraryFolder.appendingPathComponent("log/\(id).log") }
 
     var genre: String? {
         guard let category, category.hasPrefix("public.app-category.") else { return nil }

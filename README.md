@@ -3,7 +3,8 @@
 A small native macOS app (Apple silicon, macOS 26+) with two jobs:
 
 1. **Launcher** for games built with [NX2Apple](https://github.com/LNPANDY/NX2Apple) for “This Mac”: a big-screen home
-   for every game app in your library folder (default `~/NX2Apple`), nxnative builds and MacNativeGames builds alike. The selected game's art fills the screen,
+   for every game app in your library folders (default `~/NX2Apple`), nxnative builds and MacNativeGames builds alike,
+   each tile labelled with its engine. The selected game's art fills the screen,
    with its title, details (genre, last played, playtime, cloud saves) and actions above a shelf of large tiles, most
    recently played first. Use it from the couch with a controller: D-pad or stick to move, A to play, X for the
    game's settings, Y to quit a running game, ↑ to the action buttons, B to go back, LB/RB to page, Menu (Start) for
@@ -58,7 +59,15 @@ A small native macOS app (Apple silicon, macOS 26+) with two jobs:
    options from its `dm/launcher.json` as a full-screen list made for a controller: ↑↓ pick, ←→ change, A cycles,
    Y returns a setting to the default, B closes. They are stored where `nxnative` reads them (`org.nxnative.<titleid>`
    defaults).
-   Right-click a tile for more: open saves, open log, show in Finder.
+   Right-click a tile for more: open saves, open log, show in Finder (and its other copies).
+   - **More than one library folder** (Library → Add Folder…, or Settings → General → Library Folders): games on an
+     external drive next to the Mac's own. A folder on a drive that is not connected shows "Not connected" and its
+     games come back when the drive does. A game still being copied shows once the copy is done (Finder sets the
+     executable bit last). A game in more than one folder shows once: its newest version, else the copy
+     in the folder higher in the list (↑ moves a folder up). With more than one folder the selected game shows which
+     folder it is played from. An nxnative game keeps its saves and log in the folder it is played from
+     (`<folder>/save/<TitleID>`), so two copies of it have saves of their own; a MacNativeGames game keeps them in its
+     profile, the same for every copy.
    - **Settings → Defaults** sets the basic launch options for every game (frame rate, render scale, console mode,
      language, display mode, rumble). A game's own choice wins: in its Settings sheet a game-specific value is marked ⟲
      (click to go back to the default). Shared values reach a game through the launch environment, so they apply when
