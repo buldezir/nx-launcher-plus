@@ -155,8 +155,12 @@ final class FlydigiControllers: @unchecked Sendable {
     }
 
     private func removed(_ device: IOHIDDevice) {
-        let id = FlydigiDevice.registryID(device)
-        guard let d = devices.removeValue(forKey: id) else { return }
+        // the device itself, not its registry ID looked up again on a device that is going away
+        guard let id = devices.first(where: { CFEqual($0.value.device, device) })?.key ?? devices.keys.first(where: { $0 == FlydigiDevice.registryID(device) }),
+              let d = devices.removeValue(forKey: id) else {
+            log.error("Flydigi: a controller went away that was not known (\(FlydigiDevice.registryID(device)))")
+            return
+        }
         d.close(release: false)
         hub.disconnect(id)
         log.info("Flydigi: \(d.pad.name, privacy: .public) gone")

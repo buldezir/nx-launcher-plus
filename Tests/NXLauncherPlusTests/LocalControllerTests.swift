@@ -109,6 +109,36 @@ private final class Recorder: InputSink, @unchecked Sendable {
     #expect(game.pads.last?.activeMask == 0b11)
 }
 
+/// A game player is held only while the pad gives input: a Flydigi that went quiet (its dongle reconnects when the
+/// controller wakes, as a new device) does not keep player 1 from the one that took its place, and a pad coming back
+/// takes the lowest free player.
+@Test func hubPlayersAreForPadsThatGiveInput() {
+    let hub = LocalControllerHub()
+    let game = Recorder()
+    hub.setGame(game, key: "g")
+    var old = LocalPad(id: 1, name: "Flydigi Vader 5 Pro", kind: .xbox, motion: true)
+    hub.connect(old)
+    #expect(hub.pad(forGamePlayer: 0) == 1)
+    old.problem = "No input: is the controller on?"
+    hub.connect(old)                                                      // went quiet: player 1 is free
+    #expect(hub.pad(forGamePlayer: 0) == nil)
+    #expect(game.pads.last?.index == 0 && game.pads.last?.buttons == 0)   // nothing stays pressed
+    hub.connect(LocalPad(id: 2, name: "Flydigi Vader 5 Pro", kind: .xbox, motion: true))   // the same controller, connected anew
+    #expect(hub.pad(forGamePlayer: 0) == 2)
+    hub.state(2, LocalPadState(buttons: MLButton.a))
+    #expect(game.pads.last?.index == 0)
+    old.problem = nil
+    hub.connect(old)                                                      // the first gives input again: the next free player
+    #expect(hub.pad(forGamePlayer: 1) == 1)
+    hub.state(1, LocalPadState(buttons: MLButton.b))
+    hub.state(1, LocalPadState(buttons: MLButton.b))
+    old.problem = "Locked"
+    hub.connect(old)
+    hub.state(1, LocalPadState())                                         // a quiet pad's state does not reach the game
+    #expect(game.pads.last?.index == 1 && game.pads.last?.buttons == 0)
+    #expect(hub.pad(forGamePlayer: 1) == nil)
+}
+
 @Test func hubMenuTrigger() async throws {
     let hub = LocalControllerHub()
     let fired = Recorder()

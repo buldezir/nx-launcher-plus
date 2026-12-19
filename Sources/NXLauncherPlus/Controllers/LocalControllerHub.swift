@@ -59,20 +59,36 @@ final class LocalControllerHub: @unchecked Sendable {
 
     // MARK: sources
 
+    /// A pad arrives, or says something new about itself (its name, battery, or a problem). A game player is held only
+    /// while the pad gives input: one switched off, asleep or locked lets its player go, and takes the lowest free one when
+    /// it gives input again. So a controller that went away and came back (a Flydigi dongle connects anew when its
+    /// controller wakes) is player 1 again, not player 2 behind a player 1 nobody holds.
     func connect(_ pad: LocalPad) {
-        let (sink, event, list) = lock.withLock { () -> (InputSink?, RemoteInput?, [LocalPad]) in
+        let (sink, events, list, note) = lock.withLock { () -> (InputSink?, [RemoteInput], [LocalPad], String?) in
             let isNew = pads[pad.id] == nil
             pads[pad.id] = pad
-            var event: RemoteInput?
+            var events: [RemoteInput] = []
+            var note: String?
             if isNew {
                 order.append(pad.id)
                 slot[pad.id] = Self.free(slot)
-                if !pad.systemVisible { gameSlot[pad.id] = Self.free(gameSlot) }
             }
-            if let g = gameSlot[pad.id] { event = .gamepadArrival(Self.info(pad, index: g)) }
-            return (game, event, padList())
+            if !pad.systemVisible {
+                if pad.problem == nil, gameSlot[pad.id] == nil {
+                    let g = Self.free(gameSlot)
+                    gameSlot[pad.id] = g
+                    note = "\(pad.name) is game player \(g + 1)"
+                } else if pad.problem != nil, let g = gameSlot.removeValue(forKey: pad.id) {
+                    states[pad.id] = nil
+                    events.append(.gamepad(LocalPadState().gamepad(index: g, activeMask: Self.mask(gameSlot))))   // nothing stays pressed
+                    note = "\(pad.name) lets game player \(g + 1) go (\(pad.problem ?? ""))"
+                }
+            }
+            if let g = gameSlot[pad.id] { events.append(.gamepadArrival(Self.info(pad, index: g))) }
+            return (game, events, padList(), note)
         }
-        if let event { sink?.handle(event) }
+        if let note { log.info("controllers: \(note, privacy: .public)") }
+        if let sink { events.forEach(sink.handle) }
         onPadsChanged?(list)
     }
 
@@ -86,8 +102,9 @@ final class LocalControllerHub: @unchecked Sendable {
             if let s = slot.removeValue(forKey: id), let launcher {
                 out.append((launcher, .gamepad(LocalPadState().gamepad(index: s, activeMask: Self.mask(slot)))))
             }
-            if let g = gameSlot.removeValue(forKey: id), let game {
-                out.append((game, .gamepad(LocalPadState().gamepad(index: g, activeMask: Self.mask(gameSlot)))))
+            if let g = gameSlot.removeValue(forKey: id) {
+                if let game { out.append((game, .gamepad(LocalPadState().gamepad(index: g, activeMask: Self.mask(gameSlot))))) }
+                log.info("controllers: game player \(g + 1) is free (its controller went away)")
             }
             return (out, padList())
         }
